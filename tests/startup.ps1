@@ -2,7 +2,8 @@ param(
     [string]$Executable = "$PSScriptRoot/../dist/SumiPDF.exe",
     [Parameter(Mandatory = $true)][string]$BaselineExecutable,
     [ValidateRange(1, 100)][int]$Repeats = 20,
-    [string]$CsvPath
+    [string]$CsvPath,
+    [ValidateCount(1, 100)][ValidateRange(1, 100)][int[]]$TabCounts = @(1)
 )
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -71,20 +72,31 @@ $builds = @(
     @{ Name = 'Baseline'; Executable = (Resolve-Path -LiteralPath $BaselineExecutable).Path }
     @{ Name = 'Candidate'; Executable = (Resolve-Path -LiteralPath $Executable).Path }
 )
-$scenarios = @('Empty', 'PDF')
+$scenarios = [ordered]@{ Empty = @() }
 $dir = Join-Path ([IO.Path]::GetTempPath()) ('SumiPDF-startup-' + [Guid]::NewGuid().ToString('N'))
 try {
     [void][IO.Directory]::CreateDirectory($dir)
     $fixture = Join-Path $dir 'Reading notes.pdf'
     Write-ReadingPdf $fixture 2
+    $background = [Collections.Generic.List[string]]::new()
+    $maxTabs = ($TabCounts | Measure-Object -Maximum).Maximum
+    for ($i = 1; $i -lt $maxTabs; $i++) {
+        $path = Join-Path $dir "Background $i.pdf"
+        Write-ReadingPdf $path 1 # A different first-page color and page count from the selected PDF.
+        $background.Add($path)
+    }
+    foreach ($count in ($TabCounts | Sort-Object -Unique)) {
+        $name = if ($count -eq 1) { 'PDF' } else { "PDF-${count}tabs" }
+        $scenarios[$name] = $background.GetRange(0, $count - 1).ToArray() + @($fixture)
+    }
     $trials = @(for ($trial = 0; $trial -le $Repeats; $trial++) {
         $order = @(0, 1)
         if ($trial % 2 -ne 0) { $order = @(1, 0) }
-        foreach ($scenario in $scenarios) {
+        foreach ($scenario in $scenarios.Keys) {
             foreach ($index in $order) {
                 $build = $builds[$index]
-                $withPdf = $scenario -eq 'PDF'
-                $documents = if ($withPdf) { @($fixture) }
+                $withPdf = $scenario -ne 'Empty'
+                $documents = $scenarios[$scenario]
                 $profile = Join-Path $dir "$($build.Name)-$scenario-$trial"
                 $start = New-SmokeViewerStartInfo $build.Executable $profile $documents
                 try { $startup = Measure-Startup $start $withPdf }
@@ -109,8 +121,8 @@ $summary = @(
     '### SumiPDF startup comparison'
     ''
     "Each build and scenario has one first sample and $Repeats repeated samples. The build order reverses each round. All launches share a Windows host and its existing system caches, with a fresh viewer profile for each launch."
-    'Times start immediately before process launch and include polling (5 ms requested interval) and scheduling. The PDF is the shared synthetic two-page reading fixture.'
-    'The page-ready milestone uses the page counter and fit-size status. The first-page pixel milestone samples the displayed canvas and is unavailable if the blue page is absent from the captured surface within 750 ms after observing page-ready status.'
+    'Times start immediately before process launch and include polling (5 ms requested interval) and scheduling. PDF launches select the same synthetic two-page document. Multi-tab launches also pass distinct one-page PDFs before it.'
+    'Page-ready uses the page counter and fit-size status. First-page pixels requires six blue samples on the desktop inside the viewer window. A sample is unavailable if the page is still undetected 750 ms after page-ready.'
     'Each median and nearest-rank p95 requires all repeated samples for that milestone.'
     ''
     '| Build | Launch | Observed milestone | First sample (ms) | Repeated samples | Median (ms) | p95 (ms) |'
@@ -118,10 +130,10 @@ $summary = @(
     foreach ($build in $builds) {
         $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($build.Executable).FileVersion
         $label = if ($version) { "$($build.Name) v$version" } else { $build.Name }
-        foreach ($scenario in $scenarios) {
+        foreach ($scenario in $scenarios.Keys) {
             $cases = @($trials | Where-Object { $_.Build -eq $build.Name -and $_.Scenario -eq $scenario })
             Format-StartupRow $label $cases 'WindowMs' 'Visible window handle'
-            if ($scenario -eq 'PDF') {
+            if ($scenario -ne 'Empty') {
                 Format-StartupRow $label $cases 'PageReadyMs' 'Page-ready status'
                 Format-StartupRow $label $cases 'FirstPagePixelsMs' 'First visible page pixels'
             }

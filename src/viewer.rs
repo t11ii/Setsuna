@@ -744,15 +744,11 @@ struct App {
 }
 
 impl App {
-    fn new(hwnd: HWND, opening_pdf: bool) -> Result<Self, String> {
+    fn new(hwnd: HWND, launch_path: Option<PathBuf>) -> Result<Self, String> {
         let (events, receiver) = mpsc::channel();
-        // On a file launch, let the renderer initialize WinRT while the UI
-        // constructs its controls. Opening the tab retries a failed spawn.
-        let worker = if opening_pdf {
-            worker::spawn(hwnd as usize, events.clone()).ok()
-        } else {
-            None
-        };
+        let worker = launch_path
+            .and_then(|path| worker::spawn(hwnd as usize, events.clone(), Some(path)).ok());
+        theme::refresh(hwnd);
         let mut ui = Controls::new(hwnd)?;
         ui.fonts(hwnd);
         Ok(Self {
@@ -1906,12 +1902,17 @@ pub fn run(files: Vec<OsString>) {
         if hwnd.is_null() {
             return Err(std::io::Error::last_os_error().to_string());
         }
-        theme::refresh(hwnd);
+        let start_with_files = !files.is_empty();
+        // open_tabs selects the last argument even when it names an earlier tab.
+        let launch_path = files.last().and_then(|path| std::path::absolute(path).ok());
+        let mut app = App::new(hwnd, launch_path)?;
+        let opened = app.open_tabs(files.into_iter().map(PathBuf::from));
+        if opened.is_err() {
+            // An argument or tab-control error can leave the early file unclaimed.
+            app.send(Job::Close);
+        }
         let restore_tabs = preferences::restore_tabs_enabled();
         shortcuts::add_to_window_menu(hwnd, restore_tabs);
-        let start_with_files = !files.is_empty();
-        let mut app = App::new(hwnd, start_with_files)?;
-        let opened = app.open_tabs(files.into_iter().map(PathBuf::from));
         if app.active_tab.is_none() {
             Controls::layout(hwnd);
             app.controls();

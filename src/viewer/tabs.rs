@@ -374,7 +374,11 @@ fn paint(hwnd: HWND, dc: HDC) {
 impl App {
     fn ensure_worker(&mut self) -> Result<(), String> {
         if self.worker.is_none() {
-            self.worker = Some(worker::spawn(self.hwnd as usize, self.events.clone())?);
+            self.worker = Some(worker::spawn(
+                self.hwnd as usize,
+                self.events.clone(),
+                None,
+            )?);
         }
         Ok(())
     }
