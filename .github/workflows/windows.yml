@@ -1,4 +1,4 @@
-name: SumiPDF Defender diagnostic
+name: SumiPDF cloud-enabled Defender diagnostic
 
 on:
   workflow_dispatch:
@@ -30,6 +30,20 @@ jobs:
 
           Get-MpComputerStatus | Select-Object AMRunningMode, AMServiceEnabled, AntivirusEnabled, RealTimeProtectionEnabled, AMEngineVersion, AntivirusSignatureVersion, AntivirusSignatureLastUpdated | Format-List | Out-Host
           Get-MpPreference | Select-Object MAPSReporting, SubmitSamplesConsent, PUAProtection, DisableIOAVProtection | Format-List | Out-Host
+          if ((Get-MpPreference).SubmitSamplesConsent -ne 2) {
+            throw 'This diagnostic runner must have automatic sample submission disabled.'
+          }
+          Set-MpPreference -MAPSReporting Advanced
+          $preferences = Get-MpPreference
+          if ($preferences.MAPSReporting -ne 2 -or $preferences.SubmitSamplesConsent -ne 2) {
+            throw 'Cloud protection or sample submission settings could not be verified.'
+          }
+          $preferences | Select-Object MAPSReporting, SubmitSamplesConsent, CloudBlockLevel, PUAProtection | Format-List | Out-Host
+          & $defender -ValidateMapsConnection
+          if ($LASTEXITCODE) {
+            throw "Defender cloud service connection failed ($LASTEXITCODE)."
+          }
+
           & $defender -SignatureUpdate -MMPC
           Write-Host "Signature update exit code: $LASTEXITCODE"
           Get-MpComputerStatus | Select-Object AMEngineVersion, AntivirusSignatureVersion, AntivirusSignatureLastUpdated | Format-List | Out-Host
@@ -63,7 +77,9 @@ jobs:
             if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash -ne $sample.ExeHash) {
               throw "Unexpected EXE checksum for $version."
             }
-            foreach ($file in @($zip, $exe)) {
+            $designer = Join-Path $folder 'watermarkDesigner.html'
+            Get-FileHash -LiteralPath $designer -Algorithm SHA256 | Format-List | Out-Host
+            foreach ($file in @($zip, $exe, $designer)) {
               Write-Host "::group::v$version scan $(Split-Path -Leaf $file)"
               & $defender -Scan -ScanType 3 -File $file -DisableRemediation
               $scanCode = $LASTEXITCODE
