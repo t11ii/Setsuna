@@ -35,6 +35,7 @@ jobs:
           git diff "--output=$patch" $overlap $both -- src/viewer.rs
           if ($LASTEXITCODE) { throw 'Creating the render-priority patch failed.' }
           $cases = [ordered]@{ Baseline = $base; OpenEarly = $overlap; RenderFirst = $base; Combined = $env:GITHUB_SHA }
+          $hashes = @()
           foreach ($name in $cases.Keys) {
             $source = Join-Path $env:RUNNER_TEMP "startup-$name"
             git worktree add --quiet --detach $source $cases[$name]
@@ -43,13 +44,16 @@ jobs:
               git -C $source apply $patch
               if ($LASTEXITCODE) { throw 'Applying the render-priority change failed.' }
             }
-            $env:CARGO_TARGET_DIR = Join-Path $env:GITHUB_WORKSPACE 'target'
+            $env:CARGO_TARGET_DIR = Join-Path $env:RUNNER_TEMP "startup-target-$name"
             cargo +stable build --manifest-path (Join-Path $source 'Cargo.toml') --locked --release --target x86_64-pc-windows-msvc
             if ($LASTEXITCODE) { throw "Building $name failed." }
             $dest = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "startup-exes/$name") -Force
             Copy-Item (Join-Path $env:CARGO_TARGET_DIR 'x86_64-pc-windows-msvc/release/SumiPDF.exe') $dest
-            Get-FileHash (Join-Path $dest 'SumiPDF.exe')
+            $hash = (Get-FileHash (Join-Path $dest 'SumiPDF.exe')).Hash
+            $hashes += $hash
+            Write-Host "$name $hash"
           }
+          if (@($hashes | Sort-Object -Unique).Count -ne $cases.Count) { throw 'Duplicate builds in the comparison.' }
       - name: Exercise the combined viewer and startup tab switching
         shell: pwsh
         run: ./tests/smoke.ps1 -Executable "$env:RUNNER_TEMP/startup-exes/Combined/SumiPDF.exe"
