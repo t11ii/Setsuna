@@ -147,7 +147,7 @@ fn run(
     jobs: Receiver<Job>,
     events: Sender<Event>,
     launch_path: Option<PathBuf>,
-    open_file: impl Fn(&Path) -> Result<Document, String>,
+    mut open_file: impl FnMut(&Path) -> Result<Document, String>,
 ) {
     // Open on the render thread while the UI is being built. Activation still
     // owns the revision and receives exactly one Opened event, including on error.
@@ -266,5 +266,32 @@ mod tests {
         );
         drop(jobs);
         renderer.join().unwrap();
+    }
+
+    #[test]
+    fn a_different_activation_or_queued_close_discards_the_early_open() {
+        let launch = PathBuf::from("launch.pdf");
+        for (target, close_first) in [(PathBuf::from("other.pdf"), false), (launch.clone(), true)] {
+            let (jobs, requests) = channel();
+            let (events, replies) = channel();
+            if close_first {
+                jobs.send(Job::Close).unwrap();
+            }
+            jobs.send(Job::Open {
+                revision: 2,
+                path: target.clone(),
+            })
+            .unwrap();
+            drop(jobs);
+
+            let mut attempts = Vec::new();
+            run(0, requests, events, Some(launch.clone()), |path| {
+                attempts.push(path.to_owned());
+                Err("missing file".into())
+            });
+            assert_eq!(attempts, [launch.clone(), target]);
+            assert!(matches!(replies.try_recv(), Ok(Event::Opened(2, Err(_)))));
+            assert!(replies.try_recv().is_err());
+        }
     }
 }
