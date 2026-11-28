@@ -1281,8 +1281,8 @@ impl App {
                             notice(self.hwnd, &error, true);
                         }
                     }
-                    self.controls();
                     self.render();
+                    self.controls();
                 }
                 Err(_) if matches!(self.pending_restore, Some(tabs::SessionRestore::Opening)) => {
                     if let Err(error) = self.skip_failed_restore_tab() {

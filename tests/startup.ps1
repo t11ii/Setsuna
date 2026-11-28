@@ -122,7 +122,7 @@ $summary = @(
     ''
     "Each build and scenario has one first sample and $Repeats repeated samples. The build order reverses each round. All launches share a Windows host and its existing system caches, with a fresh viewer profile for each launch."
     'Times start immediately before process launch and include polling (5 ms requested interval) and scheduling. PDF launches select the same synthetic two-page document. Multi-tab launches also pass distinct one-page PDFs before it.'
-    'Page-ready uses the page counter and fit-size status. First-page pixels requires six blue samples on the desktop inside the viewer window. A sample is unavailable if the page is still undetected 750 ms after page-ready.'
+    'Page-ready uses the page counter and fit-size status. The first-page pixel milestone requires six blue samples on the desktop inside the viewer window. A sample is unavailable if the page is still undetected 750 ms after page-ready.'
     'Each median and nearest-rank p95 requires all repeated samples for that milestone.'
     ''
     '| Build | Launch | Observed milestone | First sample (ms) | Repeated samples | Median (ms) | p95 (ms) |'
