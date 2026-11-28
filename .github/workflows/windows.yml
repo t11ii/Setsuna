@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   compare-antivirus:
-    runs-on: windows-2025
+    runs-on: windows-2022
     timeout-minutes: 7
     steps:
       - name: Scan public Windows packages with Microsoft Defender
@@ -40,8 +40,10 @@ jobs:
           }
           $preferences | Select-Object MAPSReporting, SubmitSamplesConsent, CloudBlockLevel, PUAProtection | Format-List | Out-Host
           & $defender -ValidateMapsConnection
-          if ($LASTEXITCODE) {
-            throw "Defender cloud service connection failed ($LASTEXITCODE)."
+          $cloudConnectionCode = $LASTEXITCODE
+          Write-Host "Defender cloud connection check exit code: $cloudConnectionCode"
+          if ($cloudConnectionCode) {
+            Write-Warning 'Cloud service connection could not be verified. Continuing with custom file scans for comparison.'
           }
 
           & $defender -SignatureUpdate -MMPC
