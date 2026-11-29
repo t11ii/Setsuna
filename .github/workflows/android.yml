@@ -59,12 +59,27 @@ jobs:
           image='system-images;android-34;google_apis;x86_64'
           sdkmanager 'emulator' 'build-tools;36.0.0' "$image"
           sudo chown "$(id -u)" /dev/kvm
-          avdmanager create avd -n setsuna-api34 -k "$image" -d pixel_4 </dev/null
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/setsuna-avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          profile="$ANDROID_AVD_HOME/setsuna-api34.avd"
+          printf 'no\n' | avdmanager create avd --force -n setsuna-api34 -k "$image" -d pixel_4 -p "$profile"
+          test -s "$profile/config.ini"
+          printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-34\n' "$profile" > "$ANDROID_AVD_HOME/setsuna-api34.ini"
+          "$ANDROID_HOME/emulator/emulator" -list-avds | grep -Fx setsuna-api34
           adb start-server
           "$ANDROID_HOME/emulator/emulator" @setsuna-api34 -port 5554 -accel on -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/setsuna-emulator.log" 2>&1 &
           emulator_pid=$!
           trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
-          if ! timeout 6m bash -c 'until [[ "$(adb -s "$ANDROID_SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do sleep 2; done'; then
+          booted=false
+          for attempt in {1..180}; do
+            if ! kill -0 "$emulator_pid" 2>/dev/null; then break; fi
+            if [[ "$(adb -s "$ANDROID_SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; then
+              booted=true
+              break
+            fi
+            sleep 2
+          done
+          if [[ "$booted" != true ]]; then
             cat "$RUNNER_TEMP/setsuna-emulator.log"
             exit 1
           fi
