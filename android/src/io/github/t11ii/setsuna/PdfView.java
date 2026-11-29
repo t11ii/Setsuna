@@ -93,7 +93,7 @@ final class PdfView extends View implements RenderSession.Listener {
     private int lastFlingX, lastFlingY;
     private int fingerA = -1, fingerB = -1;
     private boolean hadTwoFingers;
-    private double focusX, focusY, span;
+    private double focusX, focusY, initialSpan, initialZoom;
 
     PdfView(Context context, Events events) {
         super(context);
@@ -291,14 +291,18 @@ final class PdfView extends View implements RenderSession.Listener {
         double bx = event.getX(b), by = event.getY(b);
         double x = (ax + bx) / 2, y = (ay + by) / 2;
         double distance = Math.hypot(ax - bx, ay - by);
-        if (apply && span >= 1 && distance >= 1) {
+        if (!apply || initialSpan < 1) {
+            initialSpan = distance;
+            initialZoom = Viewport.zoom(viewport);
+        } else if (distance >= 1) {
+            // Derive the scale from the initial grip even after crossing a zoom limit.
+            double target = initialZoom * distance / initialSpan;
             restoreAfterMeasure = null;
-            Viewport.pinch(viewport, focusX, focusY, x, y, distance / span);
+            Viewport.pinch(viewport, focusX, focusY, x, y, target / Viewport.zoom(viewport));
             refreshGeometry();
         }
         focusX = x;
         focusY = y;
-        span = distance;
     }
 
     @Override public boolean onTouchEvent(MotionEvent event) {
