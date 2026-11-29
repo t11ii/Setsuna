@@ -1,0 +1,205 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Setsuna Android 版の PDF 表示と描画",
+    "output": "rustViewerArchitecture.html",
+    "quality_profile": "showcase",
+    "viewBox": [
+      1230,
+      525
+    ],
+    "legend": {
+      "entries": {
+        "frontend": {
+          "label": "Android の画面処理"
+        },
+        "backend": {
+          "label": "表示制御・描画"
+        },
+        "messagebus": {
+          "label": "描画要求"
+        }
+      }
+    }
+  },
+  "components": [
+    {
+      "id": "gestures",
+      "type": "frontend",
+      "label": "タッチ操作",
+      "sublabel": "ピンチ・スクロール",
+      "pos": [
+        30,
+        67
+      ],
+      "size": [
+        180,
+        76
+      ]
+    },
+    {
+      "id": "viewport",
+      "type": "backend",
+      "brand": "rust",
+      "label": "Rust の表示制御",
+      "sublabel": "倍率・世代・連続ページの配置",
+      "pos": [
+        320,
+        67
+      ],
+      "size": [
+        210,
+        76
+      ]
+    },
+    {
+      "id": "transform",
+      "type": "frontend",
+      "label": "キャッシュ画像の変換",
+      "sublabel": "手元の画像を移動・拡縮",
+      "pos": [
+        646,
+        67
+      ],
+      "size": [
+        220,
+        76
+      ]
+    },
+    {
+      "id": "screen",
+      "type": "frontend",
+      "label": "閲覧画面",
+      "sublabel": "プレビューにタイルを重ねる",
+      "pos": [
+        1000,
+        67
+      ],
+      "size": [
+        209,
+        76
+      ]
+    },
+    {
+      "id": "priorities",
+      "type": "messagebus",
+      "label": "描画の優先順位",
+      "sublabel": "Rust のページ順・Android のタイル順",
+      "pos": [
+        310,
+        350
+      ],
+      "size": [
+        230,
+        76
+      ]
+    },
+    {
+      "id": "mupdf",
+      "type": "backend",
+      "label": "MuPDF 1.28.7",
+      "sublabel": "幅合わせプレビューと可視タイル",
+      "pos": [
+        641,
+        350
+      ],
+      "size": [
+        230,
+        76
+      ]
+    },
+    {
+      "id": "acceptResult",
+      "type": "backend",
+      "label": "描画結果の照合",
+      "sublabel": "現在の文書・ページ・範囲を確認",
+      "pos": [
+        996,
+        350
+      ],
+      "size": [
+        217,
+        76
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "inputFocus",
+      "from": "gestures",
+      "to": "viewport",
+      "label": "操作座標"
+    },
+    {
+      "id": "viewChange",
+      "from": "viewport",
+      "to": "transform",
+      "label": "位置・倍率",
+      "variant": "emphasis"
+    },
+    {
+      "id": "showPreview",
+      "from": "transform",
+      "to": "screen",
+      "label": "即時表示",
+      "variant": "emphasis"
+    },
+    {
+      "id": "requestVisible",
+      "from": "viewport",
+      "to": "priorities",
+      "label": "可視範囲・世代番号",
+      "labelAt": [
+        425,
+        247
+      ]
+    },
+    {
+      "id": "dispatchMupdf",
+      "from": "priorities",
+      "to": "mupdf",
+      "label": "非同期描画"
+    },
+    {
+      "id": "mupdfPixels",
+      "from": "mupdf",
+      "to": "acceptResult",
+      "label": "描画画像"
+    },
+    {
+      "id": "showRefined",
+      "from": "acceptResult",
+      "to": "screen",
+      "label": "一致した画像を反映"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Android の画面更新",
+      "items": [
+        "ピンチ中は指の下の位置を保ち、描画済みのページを拡縮。",
+        "スクロールで世代番号が変わると配置を更新。描画結果は現在の文書と要求範囲に照らして採用する。"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "描画と先読みの順番",
+      "items": [
+        "表示中のプレビューを最優先。隣接ページはスクロールの進行方向から先読みする。",
+        "ピンチや慣性スクロールが止まると、画面中央に近い可視タイルから描き足す。"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "Mac での参考測定",
+      "items": [
+        "Apple Silicon Mac で同じ PDF の第 4 ページを 4 倍に拡大。各 11 回の中央値。",
+        "ページ全体 11.26 ms、画面内 1.59 ms（1024 × 1280 px）。",
+        "Android 実機の描画時間は未測定。",
+        "created by Takeo IIDA(158615) w/ LLM"
+      ]
+    }
+  ]
+}

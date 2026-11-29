@@ -1,0 +1,193 @@
+{
+  "diagram_type": "architecture",
+  "specification": {
+    "file": "rustViewerArchitecture.json",
+    "sha256": "107e95da1c84ae69958bf990bd072bae10fa92df945c965c458849f2e0cef9c4",
+    "bytes": 4512
+  },
+  "artifact": {
+    "file": "rustViewerArchitecture.html",
+    "sha256": "4c091a4b1269176ae87add8f79177078fa2f252a6d44f4603ec19e3f8d1bace0",
+    "bytes": 811954
+  },
+  "validation": {
+    "checksPassed": 9,
+    "checkCount": 9,
+    "compositionProfile": "showcase",
+    "compositionStatus": "pass",
+    "errors": 0,
+    "warnings": 0
+  },
+  "browser_evidence": {
+    "status": "passed",
+    "method": "Archify visual-check (Chrome)",
+    "detail": "read",
+    "motion": "still",
+    "containment": "pass",
+    "readability": "pass",
+    "controls": "pass",
+    "viewports": [
+      [
+        1440,
+        900
+      ],
+      [
+        1600,
+        1000
+      ],
+      [
+        1920,
+        1080
+      ],
+      [
+        2048,
+        1320
+      ]
+    ],
+    "captures": 4
+  },
+  "visual_review": {
+    "status": "passed",
+    "method": "Chrome の描画画像を目視で確認",
+    "reviewed_frames": [
+      "1440x900 light",
+      "1440x900 dark",
+      "2048x1320 light",
+      "2048x1320 dark",
+      "1600x1000 dark",
+      "1920x1080 dark"
+    ],
+    "observations": [
+      "矢印・接続ラベル・凡例と3枚のカードを各画面サイズで確認。",
+      "明暗両テーマでキャッシュ画像の即時表示と MuPDF の非同期描画を追える。"
+    ]
+  },
+  "supplementary_interactions": {
+    "search": "MuPDF 1.28.7",
+    "node": "mupdf",
+    "focusOpened": true,
+    "focusClosed": true,
+    "uncaughtExceptions": 0,
+    "svgExport": {
+      "sha256": "708ef9ff14a8c397d92f8ae1ffa48c5a5318e3434941a51d3590b9d86cec3e57",
+      "bytes": 153124,
+      "expectedLabels": true,
+      "viewerControls": false,
+      "scripts": false
+    }
+  },
+  "correction_rounds": 2,
+  "implementation_evidence": [
+    {
+      "claim": "Rust が連続ページを配置し、ピンチの焦点と表示状態の世代を管理する。表示中のページに続いて、進行方向の隣接ページを先読み候補に加える。",
+      "file": "android/core/src/lib.rs",
+      "symbols": [
+        "Viewport::pinch",
+        "Viewport::plan",
+        "Viewport::prefetch",
+        "Viewport::generation"
+      ]
+    },
+    {
+      "claim": "Android はスクロール前後の世代を比べて表示計画を更新し、描画済みのプレビューとタイルを新しい座標に即時表示する。",
+      "file": "android/src/io/github/t11ii/setsuna/PdfView.java",
+      "symbols": [
+        "scrollDocument",
+        "refreshGeometry",
+        "onDraw",
+        "drawTiles"
+      ]
+    },
+    {
+      "claim": "表示中のページ寸法と幅合わせプレビューが最優先で、ピンチや慣性スクロールが終わったときは可視タイルを画面中央から要求する。隣接ページのプレビューはこの後に並ぶ。",
+      "file": "android/src/io/github/t11ii/setsuna/PdfView.java",
+      "symbols": [
+        "previewFor",
+        "collectTiles",
+        "updateWork"
+      ]
+    },
+    {
+      "claim": "完了画像は現在のセッションと描画要求で照合する。ページ・倍率相当の画像寸法・切り出し範囲が一致すれば、スクロール後も結果を使える。",
+      "files": [
+        "android/src/io/github/t11ii/setsuna/RenderSession.java",
+        "android/src/io/github/t11ii/setsuna/PdfView.java"
+      ],
+      "symbols": [
+        "RenderSession.Job.equals",
+        "RenderSession.request",
+        "RenderSession.run",
+        "PdfView.completed"
+      ]
+    },
+    {
+      "claim": "プレビューと可視タイルは同じワーカーが同じ MuPDF 1.28.7 のネイティブ描画関数に渡す。",
+      "files": [
+        "android/src/io/github/t11ii/setsuna/RenderSession.java",
+        "android/jni/pdf.c",
+        "scripts/prepareAndroidMupdf.sh"
+      ],
+      "symbols": [
+        "RenderSession.run",
+        "NativePdf.render",
+        "JNI_PDF(render)"
+      ]
+    }
+  ],
+  "measurement": {
+    "platform": "Apple Silicon Mac",
+    "renderer": "MuPDF 1.28.7",
+    "fixture": "thirdparty/zlib/doc/crc-doc.1.0.pdf",
+    "page": 4,
+    "zoomRelativeToFit": 4,
+    "referenceFitPixels": [
+      1224,
+      1584
+    ],
+    "fullPagePixels": [
+      4896,
+      6336
+    ],
+    "visiblePatchPixels": [
+      1024,
+      1280
+    ],
+    "runsPerMode": 11,
+    "statistic": "median",
+    "unit": "ms",
+    "fullPage": 11.257,
+    "visiblePatch": 1.594,
+    "fullPageSamples": [
+      10.913,
+      11.679,
+      11.257,
+      11.244,
+      11.551,
+      12.079,
+      10.109,
+      20.815,
+      12.203,
+      10.736,
+      11.087
+    ],
+    "visiblePatchSamples": [
+      1.594,
+      1.969,
+      1.931,
+      1.658,
+      1.589,
+      1.531,
+      1.584,
+      1.681,
+      1.557,
+      1.707,
+      1.538
+    ],
+    "measuredOnAndroid": false
+  },
+  "language": {
+    "content": "ja",
+    "viewerControls": "en",
+    "htmlLang": "en"
+  }
+}

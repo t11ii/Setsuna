@@ -1,6 +1,14 @@
 # Setsuna
 
-Setsuna（旧 SumiPDF）は Windows と macOS 用の PDF ビューアーです。両方のアプリが同じ MuPDF エンジンで PDF を描画し、文字選択・検索、4色の蛍光ペン・下線、電子署名に対応します。
+Setsuna（旧 SumiPDF）は Windows、macOS、Android 用の PDF ビューアーです。どの版も MuPDF でページを描画します。Windows 版と macOS 版は文字選択・検索、4色の蛍光ペン・下線、電子署名にも対応しています。
+
+## Android で読む
+
+Android 8.0 以降の ARM64 または x86_64 端末には、GitHub Releases の `SetsunaAndroid.apk` をインストールします。APK は Setsuna 専用のリリース鍵で署名しています。[GitHub Releases](https://github.com/t11ii/Setsuna/releases/latest)
+
+- **Open PDF** からファイルを選ぶか、ファイル管理アプリで PDF を開くときに Setsuna を選びます。
+- 上下にスワイプして連続スクロールし、二本指で拡大・縮小します。拡大すると指の間にあった箇所がそのまま画面に残ります。ページ番号をタップすると指定ページへ移動できます。
+- 操作中は手元にある画像をすぐに表示し、停止後に画面に見える領域を鮮明に描き直します。ページ位置と表示範囲は Rust が計算します。[ビューアーの設計図（HTML）](docs/viewerArchitecture/rustViewerArchitecture.html)
 
 ## Mac で使う
 
@@ -102,6 +110,18 @@ Windows ストアで選んだ証明書も、次回の署名時に呼び出せま
 
 ## ビルドと検証
 
+### Android
+
+JDK 21、Android SDK Platform 36、Build Tools 36.0.0、NDK r28c（28.2.13676358）、Rust stable、uv、GNU Make、zip を使います。`ANDROID_HOME` を SDK の場所に設定します。
+
+```sh
+rustup target add aarch64-linux-android x86_64-linux-android
+cargo test --locked --offline --manifest-path android/core/Cargo.toml
+bash scripts/packageAndroid.sh
+```
+
+通常の出力は `target/distribution/SetsunaAndroidUnsigned.apk` です。自分の鍵で署名する場合は `SETSUNA_ANDROID_KEYSTORE`、`SETSUNA_ANDROID_STORE_PASS_FILE` にファイルのパスを設定します。鍵の別名は `SETSUNA_ANDROID_KEY_ALIAS`（既定値 `setsuna`）、鍵のパスワードが異なる場合は `SETSUNA_ANDROID_KEY_PASS_FILE` で指定できます。署名と 16 KB アラインメントの検証後に `SetsunaAndroid.apk` が生成されます。対応するソース ZIP には MuPDF アーカイブも収録しています。
+
 ### macOS
 
 macOS 15 以降、Command Line Tools（macOS 15 以降の SDK）、Rust stable、uv を使います。次のコマンドで MuPDF 1.28.7 の公式ソースの SHA-256 を検証し、現在の Mac のアーキテクチャ向けにビルドします。
@@ -148,6 +168,6 @@ cargo test --locked -- --include-ignored
 
 ## ライセンスと対応するソース
 
-Setsuna は GNU Affero General Public License version 3（AGPL-3.0-only）で配布します。ライセンス本文と依存コンポーネントの表示は、Windows ZIP と Mac アプリの `Contents/Resources` に同梱します。[LICENSE](LICENSE) · [第三者ライセンス](THIRD-PARTY-NOTICES.md)
+Setsuna は GNU Affero General Public License version 3（AGPL-3.0-only）で配布します。ライセンス本文と依存コンポーネントの表示は、Windows ZIP、Mac アプリの `Contents/Resources`、Android APK の `assets` に同梱します。[LICENSE](LICENSE) · [第三者ライセンス](THIRD-PARTY-NOTICES.md)
 
-`SetsunaSource.zip` にはアプリ本体、MuPDF 1.28.7 のソース、固定された Rust 依存関係、両 OS のビルド手順を収録します。Windows 上では `./scripts/prepareMupdf.ps1` の後に `cargo build --release --locked --offline --target x86_64-pc-windows-msvc` を実行します。macOS から MinGW-w64 で Windows x64 版を作る手順も同梱しています。[Windows クロスビルド](scripts/crossWindows.sh)
+`SetsunaSource.zip` にはアプリ本体、MuPDF 1.28.7 のソース、固定された Rust 依存関係、3 つの OS 向けのビルド手順を収録します。Windows 上では `./scripts/prepareMupdf.ps1` の後に `cargo build --release --locked --offline --target x86_64-pc-windows-msvc` を実行します。macOS から MinGW-w64 で Windows x64 版を作る手順も同梱しています。[Windows クロスビルド](scripts/crossWindows.sh)

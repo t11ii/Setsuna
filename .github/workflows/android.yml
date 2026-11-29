@@ -1,0 +1,30 @@
+name: Android
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  viewer:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: astral-sh/setup-uv@v7
+      - name: Install the Android toolchain
+        run: |
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
+          rustup target add aarch64-linux-android x86_64-linux-android
+      - name: Test the Rust viewport
+        run: cargo test --manifest-path android/core/Cargo.toml --locked --offline
+      - name: Build the universal APK
+        run: ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358" bash scripts/packageAndroid.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Setsuna-Android-unsigned
+          path: target/distribution/SetsunaAndroidUnsigned.apk
+          if-no-files-found: error
