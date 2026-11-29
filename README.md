@@ -4,7 +4,7 @@ Windows x64 用の小さな PDF ビューアーです。複数の PDF をタブ�
 
 ## 使い方
 
-1. **[最新リリース](https://github.com/t11ii/SumiPDF/releases/latest)** から Windows x64 用の ZIP をダウンロードし、展開して `SumiPDF.exe` を起動します。対象は Windows 11 と Windows 10 バージョン 1709 以降の x64 環境です。
+1. **[最新リリース](https://github.com/t11ii/Setsuna/releases/latest)** から Windows x64 用の ZIP をダウンロードし、展開して `SumiPDF.exe` を起動します。対象は Windows 11 と Windows 10 バージョン 1709 以降の x64 環境です。
 2. PDF をウィンドウにドロップするか、**Open…**（Ctrl + O）で選びます。複数選ぶと、それぞれが同じウィンドウのタブに開きます。エクスプローラーの「プログラムから開く」や `SumiPDF.exe "契約書.pdf" "別紙.pdf"` でも開けます。
 3. ホイールまたはタッチパッドで縦にスクロールすると、ページの境目をまたいで読めます。タブをクリックして別の文書に移り、戻ると読んでいた位置・倍率・未保存の注釈が復元されます。各タブの × でその文書を閉じます。Ctrl + W は現在のタブを閉じます。
 
