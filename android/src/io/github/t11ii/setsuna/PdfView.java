@@ -308,14 +308,13 @@ final class PdfView extends View implements RenderSession.Listener {
             stopFling();
             fingerA = fingerB = -1;
             hadTwoFingers = false;
-        } else if (action == MotionEvent.ACTION_POINTER_DOWN) {
-            beginPinch(event, -1);
+        } else if (action == MotionEvent.ACTION_POINTER_DOWN || action == MotionEvent.ACTION_POINTER_UP) {
+            // Pointer transitions still contain the old pair's final coordinates.
+            if (fingerB >= 0) movePinch(event, true);
+            beginPinch(event, action == MotionEvent.ACTION_POINTER_UP ? event.getActionIndex() : -1);
             updateWork();
         } else if (action == MotionEvent.ACTION_MOVE && fingerB >= 0) {
             movePinch(event, true);
-        } else if (action == MotionEvent.ACTION_POINTER_UP) {
-            beginPinch(event, event.getActionIndex());
-            updateWork();
         }
         gestures.onTouchEvent(event);
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {

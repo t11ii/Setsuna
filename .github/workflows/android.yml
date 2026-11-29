@@ -15,6 +15,9 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: astral-sh/setup-uv@v7
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
       - name: Install the Android toolchain
         run: |
           sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;28.2.13676358'
@@ -28,3 +31,41 @@ jobs:
           name: Setsuna-Android-unsigned
           path: target/distribution/SetsunaAndroidUnsigned.apk
           if-no-files-found: error
+
+  smoke:
+    needs: viewer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ANDROID_SERIAL: emulator-5554
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: astral-sh/setup-uv@v7
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+      - uses: actions/download-artifact@v7
+        with:
+          name: Setsuna-Android-unsigned
+          path: ${{ runner.temp }}/setsuna-unsigned
+      - name: Launch the viewer on Android 14
+        run: |
+          image='system-images;android-34;google_apis;x86_64'
+          sdkmanager 'emulator' 'build-tools;36.0.0' "$image"
+          sudo chown "$(id -u)" /dev/kvm
+          avdmanager create avd -n setsuna-api34 -k "$image" -d pixel_4 </dev/null
+          adb start-server
+          "$ANDROID_HOME/emulator/emulator" @setsuna-api34 -port 5554 -accel on -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect > "$RUNNER_TEMP/setsuna-emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'kill "$emulator_pid" 2>/dev/null || true' EXIT
+          if ! timeout 6m bash -c 'until [[ "$(adb -s "$ANDROID_SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do sleep 2; done'; then
+            cat "$RUNNER_TEMP/setsuna-emulator.log"
+            exit 1
+          fi
+          bash tests/android/smoke.sh "$RUNNER_TEMP/setsuna-unsigned/SetsunaAndroidUnsigned.apk"

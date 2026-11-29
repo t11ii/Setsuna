@@ -50,7 +50,6 @@ public final class MainActivity extends Activity implements PdfView.Events {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(CHROME);
-        applyInsets(root);
 
         LinearLayout toolbar = new LinearLayout(this);
         toolbar.setGravity(Gravity.CENTER_VERTICAL);
@@ -110,6 +109,8 @@ public final class MainActivity extends Activity implements PdfView.Events {
         actionLayout.topMargin = dp(12);
         messagePanel.addView(emptyOpen, actionLayout);
         setContentView(root);
+        applyInsets(root);
+        root.requestApplyInsets();
 
         showPanel("Read a PDF", "Choose a PDF from your device to start reading.", false);
         Bundle saved = savedInstanceState == null ? null : savedInstanceState.getBundle("reader");
