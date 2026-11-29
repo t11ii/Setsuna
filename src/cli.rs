@@ -1,12 +1,13 @@
-//! Machine-readable operations on the same Windows EXE as the viewer.
+//! Machine-readable operations on the same executable as the viewer.
 use crate::pdfseal::Target;
 use std::{collections::BTreeMap, ffi::OsString, path::PathBuf};
 
-const HELP: &str = r#"SumiPDF.exe FILE.pdf [OTHER.pdf ...]
-SumiPDF.exe --inspect FILE.pdf
-SumiPDF.exe --preview FILE.pdf --out PAGE.png (--page N [--rect L,T,R,B] | --field ID)
-SumiPDF.exe --certificates
-SumiPDF.exe --sign FILE.pdf --out SIGNED.pdf (--field ID | --page N --rect L,T,R,B)
+#[cfg(not(target_os = "macos"))]
+const HELP: &str = r#"Setsuna.exe FILE.pdf [OTHER.pdf ...]
+Setsuna.exe --inspect FILE.pdf
+Setsuna.exe --preview FILE.pdf --out PAGE.png (--page N [--rect L,T,R,B] | --field ID)
+Setsuna.exe --certificates
+Setsuna.exe --sign FILE.pdf --out SIGNED.pdf (--field ID | --page N --rect L,T,R,B)
             [--watermark LOGO.png] [--signature-image IMAGE]
             [--certificate THUMBPRINT | --pfx FILE.pfx] [--expect-sha256 HASH]
 
@@ -15,9 +16,24 @@ Pages start at 1. Rectangles use fractions of the visible page (top-left 0,0).
 For signed PDFs, alreadySigned and allowsNewField describe placement options.
 --preview saves a page PNG with an optional target outline. --sign creates a new PDF.
 --signature-image places a PNG or JPEG in the left half of the visible signature.
-With --pfx, enter the password in the Windows dialog. With neither identity option, SumiPDF opens its Windows certificate store picker. Use --certificates
+With --pfx, enter the password in the Windows dialog. With neither identity option, Setsuna opens its Windows certificate store picker. Use --certificates
 to list eligible identities in CurrentUser/My and LocalMachine/My. A key provider may request a PIN.
 Existing output files are preserved. Commands return JSON except --help."#;
+
+#[cfg(target_os = "macos")]
+const HELP: &str = r#"Setsuna FILE.pdf [OTHER.pdf ...]
+Setsuna --version
+Setsuna --inspect FILE.pdf
+Setsuna --preview FILE.pdf --out PAGE.png (--page N [--rect L,T,R,B] | --field ID)
+Setsuna --certificates
+Setsuna --sign FILE.pdf --out SIGNED.pdf (--field ID | --page N --rect L,T,R,B)
+       [--watermark LOGO.png] [--signature-image IMAGE] [--expect-sha256 HASH]
+       [--certificate THUMBPRINT | --pfx FILE.p12 [--password-stdin]]
+
+Pages start at 1. Rectangles use fractions of the visible page, starting at the top left.
+--certificates lists signing identities in the macOS Keychain. With --pfx, a secure
+dialog prompts for the password. Automation can supply one line over a pipe with
+--password-stdin. Output must be a new file. Commands return JSON except --help and --version."#;
 
 #[derive(Debug, PartialEq)]
 enum Identity {
@@ -42,6 +58,8 @@ enum Command {
         watermark: Option<PathBuf>,
         signature_image: Option<PathBuf>,
         certificate: Option<Identity>,
+        #[cfg(target_os = "macos")]
+        password_stdin: bool,
         expected: Option<[u8; 32]>,
     },
 }
@@ -61,6 +79,13 @@ impl Flags {
             let key = key.into_string().map_err(|_| "オプション名が不正です。")?;
             if !key.starts_with("--") {
                 return Err(format!("不明な引数です: {key}"));
+            }
+            #[cfg(target_os = "macos")]
+            if key == "--password-stdin" {
+                if flags.insert(key.clone(), OsString::new()).is_some() {
+                    return Err(format!("{key} が重複しています。"));
+                }
+                continue;
             }
             let val = args
                 .next()
@@ -171,6 +196,12 @@ fn parse(args: Vec<OsString>) -> Result<Command, String> {
                 (None, Some(path)) => Some(Identity::Pfx(path)),
                 (None, None) => None,
             };
+            #[cfg(target_os = "macos")]
+            let password_stdin = flags.0.remove("--password-stdin").is_some();
+            #[cfg(target_os = "macos")]
+            if password_stdin && !matches!(certificate, Some(Identity::Pfx(_))) {
+                return Err("--password-stdin requires --pfx.".into());
+            }
             Command::Sign {
                 input,
                 output,
@@ -178,6 +209,8 @@ fn parse(args: Vec<OsString>) -> Result<Command, String> {
                 watermark: flags.path("--watermark"),
                 signature_image: flags.path("--signature-image"),
                 certificate,
+                #[cfg(target_os = "macos")]
+                password_stdin,
                 expected: flags
                     .text("--expect-sha256")?
                     .as_deref()
@@ -207,7 +240,7 @@ pub fn attach_console() {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, all(target_os = "macos", mupdf_backend)))]
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes)
@@ -216,9 +249,13 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, all(target_os = "macos", mupdf_backend)))]
 pub fn run(args: Vec<OsString>) -> Result<(), String> {
-    use crate::{pdfseal, wincrypto::SigningCertificate, write_new};
+    #[cfg(target_os = "macos")]
+    use crate::macos_identity::SigningCertificate;
+    #[cfg(windows)]
+    use crate::wincrypto::SigningCertificate;
+    use crate::{pdfseal, write_new};
     use serde_json::json;
     use sha2::{Digest, Sha256};
     let result = match parse(args)? {
@@ -246,6 +283,8 @@ pub fn run(args: Vec<OsString>) -> Result<(), String> {
             watermark,
             signature_image,
             certificate,
+            #[cfg(target_os = "macos")]
+            password_stdin,
             expected,
         } => {
             if output.exists() {
@@ -261,6 +300,7 @@ pub fn run(args: Vec<OsString>) -> Result<(), String> {
             let signature_image = signature_image
                 .map(|p| crate::read_signature_image(&p))
                 .transpose()?;
+            #[cfg(windows)]
             let cert = match certificate {
                 Some(Identity::Store(hash)) => {
                     SigningCertificate::by_thumbprint(hash, std::ptr::null_mut())?
@@ -274,6 +314,14 @@ pub fn run(args: Vec<OsString>) -> Result<(), String> {
                 None => SigningCertificate::choose(std::ptr::null_mut())?,
             }
             .ok_or("証明書の選択をキャンセルしました。")?;
+            #[cfg(target_os = "macos")]
+            let cert = match certificate {
+                Some(Identity::Pfx(path)) => {
+                    SigningCertificate::choose(Some(&path), None, password_stdin)?
+                }
+                Some(Identity::Store(hash)) => SigningCertificate::choose(None, Some(hash), false)?,
+                None => SigningCertificate::choose(None, None, false)?,
+            };
             let name = cert.display_name()?;
             let artwork = crate::appearance::Artwork {
                 watermark: watermark.as_deref(),
@@ -290,7 +338,7 @@ pub fn run(args: Vec<OsString>) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, all(target_os = "macos", mupdf_backend)))]
 fn preview(
     input: &std::path::Path,
     output: &std::path::Path,
@@ -412,6 +460,7 @@ mod tests {
             signature_image,
             certificate,
             expected,
+            ..
         } = command(&args).unwrap()
         else {
             panic!()

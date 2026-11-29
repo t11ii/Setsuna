@@ -11,12 +11,21 @@ use search::SearchText;
 const LIMIT: &str = "ページが複雑なため、文字位置を取得できません。";
 
 pub struct TextDocument {
-    document: Document,
+    pub(crate) document: Document,
     #[cfg(test)]
     _fixture: Option<tempfile::TempPath>,
 }
 
 impl TextDocument {
+    #[cfg(target_os = "macos")]
+    pub fn open_file(path: &std::path::Path) -> Result<Self, String> {
+        Ok(Self {
+            document: Document::open_file(path)?,
+            #[cfg(test)]
+            _fixture: None,
+        })
+    }
+
     #[cfg(windows)]
     pub fn from_source(source: &crate::winpdf::SigningSource) -> Result<Self, String> {
         Ok(Self {
@@ -63,7 +72,16 @@ impl TextDocument {
     fn scan_page(
         &self,
         index: u32,
+        text: Option<SearchText>,
+    ) -> Result<(TextLayout, Option<SearchText>), String> {
+        self.scan_with_characters(index, text, |_| {})
+    }
+
+    fn scan_with_characters(
+        &self,
+        index: u32,
         mut text: Option<SearchText>,
+        mut character: impl FnMut(Option<char>),
     ) -> Result<(TextLayout, Option<SearchText>), String> {
         let mut layout = TextLayout::default();
         let mut previous_line = None;
@@ -91,11 +109,61 @@ impl TextDocument {
                     bounds = *layout.glyphs.last().unwrap();
                 }
                 layout.push(bounds, direction, new_line);
+                character(ch);
                 previous_line = Some(line);
                 text.as_mut()
                     .is_none_or(|text| text.append(&layout, ch).is_ok())
             })?;
         Ok((layout, text))
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn selectable_page(&self, index: u32) -> Result<SelectablePage, String> {
+        let mut characters = Vec::new();
+        let (layout, _) = self.scan_with_characters(index, None, |ch| {
+            characters.push(ch.unwrap_or(char::REPLACEMENT_CHARACTER));
+        })?;
+        Ok(SelectablePage { layout, characters })
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) struct SelectablePage {
+    layout: TextLayout,
+    characters: Vec<char>,
+}
+
+#[cfg(target_os = "macos")]
+impl SelectablePage {
+    pub fn selection(&self, x0: f32, y0: f32, x1: f32, y1: f32) -> (String, Vec<TextRun>) {
+        let layout = &self.layout;
+        let Some(start) = layout.hit(x0, y0) else {
+            return (String::new(), Vec::new());
+        };
+        let end = layout.nearest(x1, y1).unwrap_or(start);
+        let (first, last) = (start.min(end), start.max(end));
+        let mut text = String::new();
+        let mut line = layout.lines.partition_point(|l| l.start <= first) - 1;
+        for i in first..=last {
+            let ch = self.characters[i];
+            if i > first {
+                if i == layout.end(line) {
+                    line += 1;
+                    text.push('\n');
+                } else if !ch.is_whitespace()
+                    && !self.characters[i - 1].is_whitespace()
+                    && search::word_gap(
+                        layout.glyphs[i - 1],
+                        layout.glyphs[i],
+                        layout.lines[line].direction,
+                    )
+                {
+                    text.push(' ');
+                }
+            }
+            text.push(ch);
+        }
+        (text, layout.runs(first, last))
     }
 }
 

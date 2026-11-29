@@ -13,15 +13,15 @@ try {
     $archiveName = "$(Split-Path -Leaf $mupdf).tar.gz"
     $archive = (Resolve-Path -LiteralPath $env:SUMIPDF_MUPDF_SOURCE_ARCHIVE).Path
     $out = (New-Item -ItemType Directory -Force $OutputDirectory).FullName
-    $stage = New-Item -ItemType Directory (Join-Path $env:TEMP ("SumiPDF-" + [Guid]::NewGuid()))
+    $stage = New-Item -ItemType Directory (Join-Path $env:TEMP ("Setsuna-" + [Guid]::NewGuid()))
     try {
         $source = (New-Item -ItemType Directory (Join-Path $stage.FullName 'source')).FullName
         $binary = (New-Item -ItemType Directory (Join-Path $stage.FullName 'binary')).FullName
         $gitArchive = Join-Path $stage.FullName 'repository.tar'
-        git archive --format=tar -o $gitArchive HEAD
-        if ($LASTEXITCODE) { throw 'Could not archive the SumiPDF source.' }
+        git archive --format=tar -o $gitArchive HEAD -- . ':(exclude)dist/watermarkDesigner.html'
+        if ($LASTEXITCODE) { throw 'Could not archive the Setsuna source.' }
         tar.exe -xf $gitArchive -C $source
-        if ($LASTEXITCODE) { throw 'Could not stage the SumiPDF source.' }
+        if ($LASTEXITCODE) { throw 'Could not stage the Setsuna source.' }
         Remove-Item -LiteralPath (Join-Path $source 'dist/SumiPDF.exe') -ErrorAction SilentlyContinue
         $vendor = (New-Item -ItemType Directory (Join-Path $source 'vendor')).FullName
         Copy-Item -LiteralPath $archive -Destination (Join-Path $vendor $archiveName)
@@ -35,9 +35,8 @@ try {
             if ($LASTEXITCODE) { throw 'The source package cannot resolve the locked dependencies offline.' }
         } finally { Pop-Location }
 
-        Copy-Item -LiteralPath $exe -Destination (Join-Path $binary 'SumiPDF.exe')
-        Copy-Item -LiteralPath @('dist/watermarkDesigner.html', 'dist/signingGuide.md',
-            'LICENSE', 'THIRD-PARTY-NOTICES.md') -Destination $binary
+        Copy-Item -LiteralPath $exe -Destination (Join-Path $binary 'Setsuna.exe')
+        Copy-Item -LiteralPath @('dist/signingGuide.md', 'LICENSE', 'THIRD-PARTY-NOTICES.md') -Destination $binary
 
         $licenses = (New-Item -ItemType Directory (Join-Path $binary 'licenses')).FullName
         $muFiles = @(
@@ -65,7 +64,7 @@ try {
                 }
         }
 
-        foreach ($package in @(@('SumiPDFWindowsX64.zip', $binary), @('SumiPDFSource.zip', $source))) {
+        foreach ($package in @(@('SetsunaWindowsX64.zip', $binary), @('SetsunaSource.zip', $source))) {
             $zip = Join-Path $out $package[0]
             tar.exe -a -cf $zip -C $package[1] .
             if ($LASTEXITCODE) { throw "Could not write $zip." }

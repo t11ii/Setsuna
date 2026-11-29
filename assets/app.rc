@@ -1,12 +1,12 @@
 1 24 "assets/app.manifest"
-201 ICON "assets/SumiPDF.ico"
+201 ICON "assets/Setsuna.ico"
 
 #include <windows.h>
 #include "sumiVersion.h"
 
 202 DIALOGEX 0, 0, 338, 145
 STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "SumiPDF"
+CAPTION "Setsuna"
 FONT 9, "MS Shell Dlg"
 BEGIN
     LTEXT "", 1000, 8, 8, 322, 12
@@ -18,7 +18,7 @@ END
 
 203 DIALOGEX 0, 0, 245, 90
 STYLE DS_SHELLFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
-CAPTION "SumiPDF"
+CAPTION "Setsuna"
 FONT 9, "MS Shell Dlg"
 BEGIN
     LTEXT "", 1000, 8, 7, 229, 12
@@ -55,11 +55,11 @@ BEGIN
         BLOCK "040904B0"
         BEGIN
             VALUE "CompanyName", "\0"
-            VALUE "FileDescription", "SumiPDF\0"
+            VALUE "FileDescription", "Setsuna\0"
             VALUE "FileVersion", SUMIPDF_VERSION_TEXT
-            VALUE "InternalName", "SumiPDF\0"
-            VALUE "OriginalFilename", "SumiPDF.exe\0"
-            VALUE "ProductName", "SumiPDF\0"
+            VALUE "InternalName", "Setsuna\0"
+            VALUE "OriginalFilename", "Setsuna.exe\0"
+            VALUE "ProductName", "Setsuna\0"
             VALUE "ProductVersion", SUMIPDF_VERSION_TEXT
         END
     END

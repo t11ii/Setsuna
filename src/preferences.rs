@@ -58,7 +58,13 @@ impl Preferences {
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
             .ok_or("The Windows local application data folder is unavailable.")?;
-        Ok(Self(directory.join("SumiPDF")))
+        let legacy = directory.join("SumiPDF");
+        let current = directory.join("Setsuna");
+        Ok(Self(if legacy.is_dir() && !current.is_dir() {
+            legacy
+        } else {
+            current
+        }))
     }
 
     fn read<T: DeserializeOwned>(&self, filename: &str) -> Result<Option<T>, String> {
@@ -294,6 +300,21 @@ pub(crate) fn save_tab_session(session: &TabSession) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn renamed_viewer_reuses_existing_profile_and_names_fresh_profiles_setsuna() {
+        let profile = tempfile::tempdir().unwrap();
+        assert_eq!(settings(profile.path()).0, profile.path().join("Setsuna"));
+        let legacy = profile.path().join("SumiPDF");
+        fs::create_dir(&legacy).unwrap();
+        fs::write(legacy.join(RESTORE_TABS_FILE), b"false").unwrap();
+        let settings = settings(profile.path());
+        assert_eq!(settings.0, legacy);
+        assert_eq!(
+            settings.read::<bool>(RESTORE_TABS_FILE).unwrap(),
+            Some(false)
+        );
+    }
 
     fn settings(profile: &Path) -> Preferences {
         Preferences::from_profile(Some(profile.as_os_str().to_owned())).unwrap()

@@ -1,12 +1,12 @@
 [package]
-name = "sumi-pdf"
-version = "0.10.0"
+name = "setsuna"
+version = "0.12.0"
 edition = "2024"
 license = "AGPL-3.0-only"
 publish = false
 
 [[bin]]
-name = "SumiPDF"
+name = "Setsuna"
 path = "src/main.rs"
 
 [build-dependencies]
@@ -23,9 +23,11 @@ sha2 = "0.11"
 time = { version = "0.3", default-features = false, features = ["std"] }
 zune-jpeg = { version = "0.5.15", default-features = false, features = ["std"] }
 
-[target.'cfg(windows)'.dependencies]
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 zeroize = "1.8"
 tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = ["Win32_System_Com", "Win32_UI_Accessibility"] }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_GdiPlus", "Win32_System_LibraryLoader", "Win32_System_Com",

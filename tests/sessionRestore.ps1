@@ -52,6 +52,18 @@ function Test-SessionRestore([string]$ExecutablePath, [string]$Folder, [string]$
     Write-ReadingPdf $lastPdf 4
     Write-ReadingPdf $explicitPdf 2
 
+    # The last argument selects its existing tab; the other PDF stays unopened.
+    $duplicate = Join-Path $Folder './Session first.pdf'
+    Invoke-SessionRestoreLaunch $ExecutablePath $profileDirectory @($firstPdf, $lastPdf, $duplicate) {
+        param($viewer)
+        $window = Wait-SessionPage $viewer 'Session first.pdf' '1 / 3'
+        Assert-SessionTabs $window 2 0
+        $unused = [IO.File]::Open($lastPdf, 'Open', 'ReadWrite', 'None')
+        $unused.Dispose()
+        [ReadingProbe]::TabShortcut($window, 9, $false, 1, 2)
+        [void](Wait-SessionPage $viewer 'Session last.pdf' '1 / 4')
+    }
+
     # Give each tab a different page and leave the middle tab selected.
     Invoke-SessionRestoreLaunch $ExecutablePath $profileDirectory @($firstPdf, $middlePdf, $lastPdf) {
         param($viewer)

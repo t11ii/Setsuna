@@ -6,10 +6,11 @@ use std::fmt::Write;
 use time::OffsetDateTime;
 
 mod images;
+#[cfg(target_os = "macos")]
+mod macos_text;
 #[cfg(windows)]
 mod windows_text;
 
-#[cfg(windows)]
 pub use images::MAX_IMAGE_BYTES;
 
 #[derive(Clone, Copy, Default)]
@@ -18,12 +19,10 @@ pub struct Artwork<'a> {
     pub signature_image: Option<&'a [u8]>,
 }
 
-#[cfg(windows)]
 pub fn validate_watermark(bytes: &[u8]) -> Result<(), String> {
     images::decode_png(bytes).map(|_| ())
 }
 
-#[cfg(windows)]
 pub fn validate_signature_image(bytes: &[u8]) -> Result<(), String> {
     images::decode_signature_image(bytes).map(|_| ())
 }
@@ -56,9 +55,13 @@ pub fn make(
         {
             Some(windows_text::render(&name)?)
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
         {
-            return Err("証明書の表示名の描画にはWindowsのフォントが必要です。".into());
+            Some(macos_text::render(&name)?)
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            return Err("この環境では証明書の表示名を描画できません。".into());
         }
     };
     draw(doc, width, height, &name, mask, signed_at, artwork)

@@ -2,6 +2,7 @@ use std::{env, fs, path::PathBuf};
 
 fn main() {
     let windows = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
+    let macos = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos");
     let msvc = env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
     println!("cargo:rustc-check-cfg=cfg(mupdf_backend)");
     println!("cargo:rerun-if-env-changed=SUMIPDF_MUPDF_DIR");
@@ -42,7 +43,7 @@ fn main() {
         }
         if msvc {
             println!("cargo:rustc-link-lib=advapi32");
-        } else if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        } else if macos {
             println!("cargo:rustc-link-lib=c++");
         } else {
             println!("cargo:rustc-link-lib=stdc++");
@@ -50,16 +51,54 @@ fn main() {
     } else if windows {
         panic!("Set SUMIPDF_MUPDF_DIR to the prepared MuPDF directory. See README.md.");
     }
+    if macos {
+        let mut native = cc::Build::new();
+        native
+            .flag("-fobjc-arc")
+            .flag("-fblocks")
+            .include("src/macos");
+        native.file("src/macos/name_mask.m");
+        if env::var_os("SUMIPDF_MUPDF_DIR").is_some() {
+            for file in [
+                "identity.m",
+                "detached_cms.m",
+                "credentials.m",
+                "canvas.m",
+                "window.m",
+                "app.m",
+            ] {
+                native.file(format!("src/macos/{file}"));
+            }
+            native.define(
+                "SUMI_VERSION",
+                Some(concat!("\"", env!("CARGO_PKG_VERSION"), "\"")),
+            );
+        }
+        native.compile("sumi_appkit");
+        println!("cargo:rerun-if-changed=src/macos");
+        for framework in [
+            "AppKit",
+            "Foundation",
+            "Security",
+            "CoreFoundation",
+            "CoreGraphics",
+            "CoreText",
+            "UniformTypeIdentifiers",
+            "QuartzCore",
+        ] {
+            println!("cargo:rustc-link-lib=framework={framework}");
+        }
+    }
     println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-changed=assets/app.manifest");
     println!("cargo:rerun-if-changed=assets/app.rc");
-    println!("cargo:rerun-if-changed=assets/SumiPDF.ico");
+    println!("cargo:rerun-if-changed=assets/Setsuna.ico");
     if !windows {
         return;
     }
     if msvc {
         // app.rc already supplies the executable's manifest.
-        println!("cargo:rustc-link-arg-bin=SumiPDF=/MANIFEST:NO");
+        println!("cargo:rustc-link-arg-bin=Setsuna=/MANIFEST:NO");
     }
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo build output directory"));
     let (major, minor, patch, version) = (
@@ -77,7 +116,7 @@ fn main() {
     .expect("write Windows resource version");
     embed_resource::compile_for(
         "assets/app.rc",
-        ["SumiPDF"],
+        ["Setsuna"],
         embed_resource::ParamsIncludeDirs([out_dir.as_os_str()]),
     )
     .manifest_required()

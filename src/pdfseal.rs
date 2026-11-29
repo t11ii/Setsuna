@@ -11,7 +11,7 @@ use permissions::Permissions;
 use std::collections::HashSet;
 use time::OffsetDateTime;
 
-const CMS_CAPACITY: usize = 32 * 1024;
+pub(crate) const CMS_CAPACITY: usize = 32 * 1024;
 const ENCRYPTED: &str = "暗号化されたPDFは編集できません。";
 const ALREADY_SIGNED: &str = "署名や証明で保護された PDF には注釈を追加できません。署名を追加するには「電子署名…」を選んでください。";
 const PLACEHOLDER_ERROR: &str = "PDFの署名領域を特定できませんでした。";

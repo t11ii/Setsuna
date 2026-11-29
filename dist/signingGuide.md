@@ -1,8 +1,8 @@
-# SumiPDF を Claude Code・Codex から使う
+# Setsuna を Claude Code・Codex から使う
 
-Windows 上のエージェントがローカルの `SumiPDF.exe` をコマンドとして呼び出します。署名には、Windows の「現在のユーザー → 個人」または「ローカル コンピューター → 個人」にある証明書、またはローカルの `.pfx` / `.p12` ファイルに含まれる有効な署名用証明書を使えます。署名するアカウントには、その秘密鍵を使う権限が必要です。エージェントは標準出力の JSON、終了コード、プレビューで書き出した PNG を使います。非暗号化の PDF に初回署名と追加署名ができます。
+Windows 上のエージェントがローカルの `Setsuna.exe` をコマンドとして呼び出します。署名には、Windows の「現在のユーザー → 個人」または「ローカル コンピューター → 個人」にある証明書、またはローカルの `.pfx` / `.p12` ファイルに含まれる有効な署名用証明書を使えます。署名するアカウントには、その秘密鍵を使う権限が必要です。エージェントは標準出力の JSON、終了コード、プレビューで書き出した PNG を使います。非暗号化の PDF に初回署名と追加署名ができます。
 
-**依頼例**　「SumiPDF を使って、契約書.pdf の承認者欄を探して。ページと位置を見せて。署名時の透かしには私の seal.png を使って」
+**依頼例**　「Setsuna を使って、契約書.pdf の承認者欄を探して。ページと位置を見せて。署名時の透かしには私の seal.png を使って」
 
 ## 署名欄を選ぶ
 
@@ -13,7 +13,7 @@ Windows 上のエージェントがローカルの `SumiPDF.exe` をコマンド
 ## PowerShell での呼び出し例
 
 ```powershell
-$exe = '.\SumiPDF.exe'
+$exe = '.\Setsuna.exe'
 $pdf = '.\契約書.pdf'
 $info = & $exe --inspect $pdf | ConvertFrom-Json
 $info.fields | Format-Table id,name,tooltip,page,rect
@@ -34,7 +34,7 @@ $rect = '0.5,0.75,0.9,0.85'
 ```
 
 - `--signature-image '.\signature.jpg'` で、可視署名の左半分に PNG または JPEG を配置できます。右半分には証明書の氏名と、行を分けた **Date** と **Time**（UTC）を表示します。
-- `--watermark` を省略すると、SumiPDF の標準の透かしを使用します。同梱の `watermarkDesigner.html` では、手描きや文字を組み合わせて透過 PNG を作れます。
+- 自分の透過 PNG を背景に使うには `--watermark '.\watermark.png'` を指定します。省略すると Setsuna の標準の透かしを使用します。
 - PFX を使うときは `--sign` に `--pfx "C:\署名\自分の証明書.pfx"` を付けます。パスワードは本人が画面で入力します。署名用証明書が複数あれば選択画面が開きます。Windows の個人ストアへの事前登録は不要です。
 - `--certificate` と `--pfx` を両方省略すると 証明書の氏名と Windows ストアの格納先を一覧で確認できます。指定した証明書で処理する場合は `--certificates` の JSON で氏名（`name`）、拇印（`thumbprint`）、格納先（`store`）を確認し、`--certificate <thumbprint>` を付けます。IC カード等の鍵は PIN 入力を要求することがあります。
 - `--expect-sha256` は、確認したファイルと署名時のファイルの一致を検査します。対象が変わっていたら、新しい PDF で署名欄を再確認します。

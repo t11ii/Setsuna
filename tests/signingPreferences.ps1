@@ -101,7 +101,7 @@ function Test-SigningPreferences([string]$ExecutablePath, [string]$InputPdf, [st
     $signaturePng = Join-Path $artworkFolder '手書きサイン.png'
     $signatureJpeg = Join-Path $artworkFolder 'SignatureImage.jpg'
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'fixtures/SignatureImage.jpg') -Destination $signatureJpeg
-    $signatureSetting = Join-Path $profileDir 'SumiPDF/signatureImage.json'
+    $signatureSetting = Join-Path $profileDir 'Setsuna/signatureImage.json'
     $bitmap = [Drawing.Bitmap]::new(19, 7)
     try {
         $bitmap.SetPixel(9, 3, [Drawing.Color]::Blue)
@@ -185,7 +185,7 @@ function Test-SigningPreferences([string]$ExecutablePath, [string]$InputPdf, [st
             }
             # The Windows dialog can keep a recently used directory. The saved
             # tab records the exact path the viewer opened after accepting it.
-            $session = Get-Content -LiteralPath (Join-Path $profileDir 'SumiPDF/session.json') -Raw | ConvertFrom-Json
+            $session = Get-Content -LiteralPath (Join-Path $profileDir 'Setsuna/session.json') -Raw | ConvertFrom-Json
             $signedPaths = @(foreach ($tab in $session.tabs) {
                 $path = [string]::new([char[]][int[]]$tab.path.Windows)
                 if ([IO.Path]::GetFileName($path) -ceq $savedName) { $path }

@@ -7,6 +7,8 @@
 #include <windows.h>
 #include <fcntl.h>
 #include <io.h>
+#else
+#include <unistd.h>
 #endif
 
 #define ERROR_SIZE 512
@@ -103,12 +105,12 @@ sumi_pdf *sumi_pdf_open_handle(void *handle, int *count, char *error)
     return open_pdf(file, count, error);
 }
 #else
-/* The non-Windows build exercises the engine through the test fixtures. */
-sumi_pdf *sumi_pdf_open_path(const char *path, int *count, char *error)
+sumi_pdf *sumi_pdf_open_fd(int fd, int *count, char *error)
 {
-    FILE *file = fopen(path, "rb");
+    FILE *file = fdopen(fd, "rb");
     if (!file) {
-        error_message(error, "Could not open the PDF.");
+        close(fd);
+        error_message(error, "Could not create a stream for the PDF.");
         return NULL;
     }
     return open_pdf(file, count, error);

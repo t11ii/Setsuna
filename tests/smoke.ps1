@@ -1,4 +1,4 @@
-﻿param([string]$Executable = "$PSScriptRoot/../target/release/SumiPDF.exe", [string]$ScreenshotPath)
+﻿param([string]$Executable = "$PSScriptRoot/../target/release/Setsuna.exe", [string]$ScreenshotPath)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
@@ -282,7 +282,7 @@ function Wait-Page([Diagnostics.Process]$Viewer, [string]$Filename, [string]$Exp
     $class = $title = $page = $status = '<none>'
     do {
         $Viewer.Refresh()
-        if ($Viewer.HasExited) { throw "SumiPDF exited with code $($Viewer.ExitCode) while waiting for page '$Expected'." }
+        if ($Viewer.HasExited) { throw "Setsuna exited with code $($Viewer.ExitCode) while waiting for page '$Expected'." }
         $window = $Viewer.MainWindowHandle
         if ($window -ne [IntPtr]::Zero) {
             $class = [SumiSmoke]::ClassName($window)
@@ -310,7 +310,7 @@ function Wait-Page([Diagnostics.Process]$Viewer, [string]$Filename, [string]$Exp
 function Wait-HighlightState([Diagnostics.Process]$Viewer, [IntPtr]$Window, [string]$ModeText, [bool]$Dirty) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
-        if ($Viewer.HasExited) { throw "SumiPDF exited while checking highlight state." }
+        if ($Viewer.HasExited) { throw "Setsuna exited while checking highlight state." }
         $title = [SumiSmoke]::ReadText($Window)
         $status = [SumiSmoke]::ReadText([SumiSmoke]::GetDlgItem($Window, 112))
         $save = [SumiSmoke]::IsWindowEnabled([SumiSmoke]::GetDlgItem($Window, 109))
@@ -354,7 +354,7 @@ function Test-ToolbarResize([IntPtr]$Window, [bool]$Signing) {
 }
 
 function New-TestPfx([string]$Folder) {
-    $name = "SumiPDF PFX " + [guid]::NewGuid()
+    $name = "Setsuna PFX " + [guid]::NewGuid()
     $password = "試験 " + [guid]::NewGuid()
     $pfx = Join-Path $Folder '署名用 ID.pfx'
     $rsa = [Security.Cryptography.RSA]::Create(2048)
@@ -408,7 +408,7 @@ function Test-PfxSigning([string]$ExecutablePath, [string]$InputPdf, [string]$Fo
             $proc.Dispose()
         }
     }
-    if ([IO.Directory]::Exists((Join-Path $cliProfile 'SumiPDF'))) { throw 'The PFX CLI wrote GUI preferences.' }
+    if ([IO.Directory]::Exists((Join-Path $cliProfile 'Setsuna'))) { throw 'The PFX CLI wrote GUI preferences.' }
     Write-Host 'Verified PFX co-signing with a Unicode password, cancellation and wrong-password handling.'
 }
 
@@ -419,8 +419,8 @@ $fileVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe)
 if (!$version -or $fileVersion.FileVersion -cne $version -or $fileVersion.ProductVersion -cne $version) {
     throw "Expected version '$version' in the executable. FileVersion '$($fileVersion.FileVersion)', ProductVersion '$($fileVersion.ProductVersion)'."
 }
-$appTitle = "SumiPDF v$version"
-$dir = Join-Path ([IO.Path]::GetTempPath()) ("SumiPDF-smoke-" + [Guid]::NewGuid().ToString('N'))
+$appTitle = "Setsuna v$version"
+$dir = Join-Path ([IO.Path]::GetTempPath()) ("Setsuna-smoke-" + [Guid]::NewGuid().ToString('N'))
 $fixture = Join-Path $dir 'two pages.pdf'
 $signedFixture = Join-Path $dir 'signed once.pdf'
 $readingFixture = Join-Path $dir 'Reading notes.pdf'
@@ -500,7 +500,7 @@ try {
     [void](Wait-Page $viewer 'Reading notes.pdf' '240 / 240' ([Diagnostics.Stopwatch]::StartNew()) '125%')
     # Cancelling a background tab's discard prompt must preserve both tabs and the active page.
     [ReadingProbe]::ClickClose($window, 'two pages.pdf')
-    $discard = Wait-Dialog $viewer.Id 'SumiPDF'
+    $discard = Wait-Dialog $viewer.Id 'Setsuna'
     [SumiSmoke]::Click($discard, 7) # IDNO
     [void](Wait-Page $viewer 'Reading notes.pdf' '240 / 240' ([Diagnostics.Stopwatch]::StartNew()) '125%')
     if ([ReadingProbe]::TabCount($window) -ne 3) { throw 'Cancelling discard closed a tab.' }
@@ -514,7 +514,7 @@ try {
     $filePicker = Wait-Dialog $viewer.Id 'Open a PFX file for signing'
     [SumiSmoke]::CloseDialog($filePicker)
     Wait-SignatureState $window 'The blue box shows the selected signature field' $true $true
-    $pickerName = "SumiPDF Picker " + [guid]::NewGuid()
+    $pickerName = "Setsuna Picker " + [guid]::NewGuid()
     $pickerCert = New-SelfSignedCertificate -Type Custom -Subject "CN=$pickerName" -KeyUsage DigitalSignature -TextExtension @('2.5.29.37={text}1.3.6.1.5.5.7.3.36') -CertStoreLocation Cert:\CurrentUser\My
     [SumiSmoke]::Click($window, 131)
     $popup = Wait-Dialog $viewer.Id 'Choose from the Windows certificate store'

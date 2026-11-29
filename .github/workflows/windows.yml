@@ -52,33 +52,33 @@ jobs:
         run: cargo +stable build --release --locked --target x86_64-pc-windows-msvc
       - name: Assemble Windows and corresponding source ZIPs
         shell: pwsh
-        run: ./scripts/packageWindows.ps1 -Executable ./target/x86_64-pc-windows-msvc/release/SumiPDF.exe
+        run: ./scripts/packageWindows.ps1 -Executable ./target/x86_64-pc-windows-msvc/release/Setsuna.exe
       - name: Check the executable in the Windows ZIP
         shell: pwsh
         env:
           SUMIPDF_FIND_BASELINE_EXE: ${{ inputs.compare_find && 'find-baseline/dist/SumiPDF.exe' || '' }}
         run: |
           New-Item -ItemType Directory -Force ./target/zip-check | Out-Null
-          tar.exe -xf ./target/distribution/SumiPDFWindowsX64.zip -C ./target/zip-check
+          tar.exe -xf ./target/distribution/SetsunaWindowsX64.zip -C ./target/zip-check
           if ($LASTEXITCODE) { throw 'Could not unpack the Windows ZIP.' }
-          ./tests/smoke.ps1 -Executable ./target/zip-check/SumiPDF.exe -ScreenshotPath ./SumiPDF-reading.png
+          ./tests/smoke.ps1 -Executable ./target/zip-check/Setsuna.exe -ScreenshotPath ./Setsuna-reading.png
       - name: Compare startup with v0.9.8
         if: inputs.compare_startup
         shell: pwsh
-        run: ./tests/startup.ps1 -Executable ./target/zip-check/SumiPDF.exe -BaselineExecutable ./startup-baseline/dist/SumiPDF.exe -CsvPath ./SumiPDF-startup.csv
+        run: ./tests/startup.ps1 -Executable ./target/zip-check/Setsuna.exe -BaselineExecutable ./startup-baseline/dist/SumiPDF.exe -CsvPath ./Setsuna-startup.csv
       - uses: actions/upload-artifact@v7
         if: inputs.compare_startup
         with:
-          name: SumiPDF-startup
-          path: SumiPDF-startup.csv
+          name: Setsuna-startup
+          path: Setsuna-startup.csv
           if-no-files-found: error
       - uses: actions/upload-artifact@v7
         with:
-          name: SumiPDF-reading-preview
-          path: SumiPDF-reading.png
+          name: Setsuna-reading-preview
+          path: Setsuna-reading.png
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v7
         with:
-          name: SumiPDF-Windows-x64
+          name: Setsuna-Windows-x64
           path: target/distribution/*.zip
           if-no-files-found: error

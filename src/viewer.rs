@@ -84,7 +84,7 @@ const ZOOM_STEP: f64 = 1.25;
 const MIN_ZOOM: f64 = 0.5;
 const MAX_ZOOM: f64 = 8.0;
 const WINDOW: &str = "SumiPDF.Window";
-const APP_TITLE: &str = concat!("SumiPDF v", env!("CARGO_PKG_VERSION"));
+const APP_TITLE: &str = concat!("Setsuna v", env!("CARGO_PKG_VERSION"));
 const APP_ICON: *const u16 = 201 as *const u16; // Icon resource ID in assets/app.rc.
 const CANVAS_ID: usize = 110;
 const CANVAS: &str = "SumiPDF.Page";
@@ -113,7 +113,7 @@ fn notice(hwnd: HWND, s: &str, error: bool) {
         MessageBoxW(
             hwnd,
             wide(s).as_ptr(),
-            wide("SumiPDF").as_ptr(),
+            wide("Setsuna").as_ptr(),
             MB_OK
                 | if error {
                     MB_ICONERROR
@@ -744,15 +744,11 @@ struct App {
 }
 
 impl App {
-    fn new(hwnd: HWND, opening_pdf: bool) -> Result<Self, String> {
+    fn new(hwnd: HWND, launch_path: Option<PathBuf>) -> Result<Self, String> {
         let (events, receiver) = mpsc::channel();
-        // On a file launch, let the renderer initialize WinRT while the UI
-        // constructs its controls. Opening the tab retries a failed spawn.
-        let worker = if opening_pdf {
-            worker::spawn(hwnd as usize, events.clone()).ok()
-        } else {
-            None
-        };
+        let worker = launch_path
+            .and_then(|path| worker::spawn(hwnd as usize, events.clone(), Some(path)).ok());
+        theme::refresh(hwnd);
         let mut ui = Controls::new(hwnd)?;
         ui.fonts(hwnd);
         Ok(Self {
@@ -867,7 +863,7 @@ impl App {
                 self.hwnd,
                 wide("Some tabs have unsaved annotations. Discard the changes and close all tabs?")
                     .as_ptr(),
-                wide("SumiPDF").as_ptr(),
+                wide("Setsuna").as_ptr(),
                 MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
             ) == IDYES
         }
@@ -881,7 +877,7 @@ impl App {
                     path.display()
                 ))
                 .as_ptr(),
-                wide("SumiPDF").as_ptr(),
+                wide("Setsuna").as_ptr(),
                 MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION,
             ) == IDYES
         }
@@ -1084,7 +1080,7 @@ impl App {
         {
             notice(
                 self.hwnd,
-                "The page renderer has stopped. Restart SumiPDF.",
+                "The page renderer has stopped. Restart Setsuna.",
                 true,
             );
         }
@@ -1285,8 +1281,8 @@ impl App {
                             notice(self.hwnd, &error, true);
                         }
                     }
-                    self.controls();
                     self.render();
+                    self.controls();
                 }
                 Err(_) if matches!(self.pending_restore, Some(tabs::SessionRestore::Opening)) => {
                     if let Err(error) = self.skip_failed_restore_tab() {
@@ -1906,12 +1902,17 @@ pub fn run(files: Vec<OsString>) {
         if hwnd.is_null() {
             return Err(std::io::Error::last_os_error().to_string());
         }
-        theme::refresh(hwnd);
+        let start_with_files = !files.is_empty();
+        // open_tabs selects the last argument even when it names an earlier tab.
+        let launch_path = files.last().and_then(|path| std::path::absolute(path).ok());
+        let mut app = App::new(hwnd, launch_path)?;
+        let opened = app.open_tabs(files.into_iter().map(PathBuf::from));
+        if opened.is_err() {
+            // An argument or tab-control error can leave the early file unclaimed.
+            app.send(Job::Close);
+        }
         let restore_tabs = preferences::restore_tabs_enabled();
         shortcuts::add_to_window_menu(hwnd, restore_tabs);
-        let start_with_files = !files.is_empty();
-        let mut app = App::new(hwnd, start_with_files)?;
-        let opened = app.open_tabs(files.into_iter().map(PathBuf::from));
         if app.active_tab.is_none() {
             Controls::layout(hwnd);
             app.controls();

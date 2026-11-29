@@ -1,10 +1,11 @@
 //! MuPDF on background workers. Each document instance is confined to its worker.
 use std::{
     ffi::{CStr, c_char, c_int, c_void},
-    fs::{File, OpenOptions},
+    fs::File,
     io::{self, Read},
     path::Path,
     ptr::NonNull,
+    sync::Arc,
 };
 
 #[cfg(windows)]
@@ -12,8 +13,6 @@ use std::os::windows::{
     fs::OpenOptionsExt,
     io::{AsRawHandle, FromRawHandle, IntoRawHandle},
 };
-#[cfg(windows)]
-use std::sync::Arc;
 #[cfg(windows)]
 use windows_sys::Win32::{
     Foundation::{GENERIC_READ, INVALID_HANDLE_VALUE},
@@ -36,11 +35,7 @@ unsafe extern "C" {
         error: *mut c_char,
     ) -> *mut c_void;
     #[cfg(not(windows))]
-    fn sumi_pdf_open_path(
-        path: *const c_char,
-        count: *mut c_int,
-        error: *mut c_char,
-    ) -> *mut c_void;
+    fn sumi_pdf_open_fd(fd: c_int, count: *mut c_int, error: *mut c_char) -> *mut c_void;
     fn sumi_pdf_drop(doc: *mut c_void);
     fn sumi_pdf_ratio(doc: *mut c_void, page: c_int, ratio: *mut f64, error: *mut c_char) -> c_int;
     fn sumi_pdf_render(
@@ -80,31 +75,44 @@ pub struct Frame {
     pub limited_to: Option<u64>,
 }
 
-/// Pins the exact open file. On Windows the handle denies writes and deletion, and
-/// render/search workers reopen the file object by handle without re-resolving the path.
+/// Every renderer and signer reads the same revision. Windows holds a handle
+/// denying writes and deletion. Unix readers reopen a private snapshot.
 #[derive(Clone)]
 pub struct SigningSource {
     #[cfg(windows)]
     file: Arc<File>,
     #[cfg(not(windows))]
-    test_path: std::path::PathBuf,
+    snapshot: Arc<tempfile::TempDir>,
 }
 
 impl SigningSource {
     fn open(path: &Path) -> Result<Self, String> {
-        let mut options = OpenOptions::new();
-        options.read(true);
         #[cfg(windows)]
-        options.share_mode(FILE_SHARE_READ);
-        let _file = options
-            .open(path)
-            .map_err(|e| format!("PDF を開けませんでした。\n{e}"))?;
-        Ok(Self {
-            #[cfg(windows)]
-            file: Arc::new(_file),
-            #[cfg(not(windows))]
-            test_path: path.to_path_buf(),
-        })
+        {
+            let file = File::options()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .open(path)
+                .map_err(|e| format!("PDF を開けませんでした。\n{e}"))?;
+            Ok(Self {
+                file: Arc::new(file),
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let snapshot = tempfile::Builder::new()
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir()
+                .map_err(|e| format!("PDF 用の一時フォルダーを作成できません。\n{e}"))?;
+            // On macOS std::fs::copy tries a copy-on-write clone when the
+            // destination does not yet exist, then falls back across volumes.
+            std::fs::copy(path, snapshot.path().join("source.pdf"))
+                .map_err(|e| format!("PDF を開けませんでした。\n{e}"))?;
+            Ok(Self {
+                snapshot: Arc::new(snapshot),
+            })
+        }
     }
 
     fn reader(&self) -> io::Result<File> {
@@ -119,7 +127,7 @@ impl SigningSource {
             Ok(unsafe { File::from_raw_handle(handle) })
         }
         #[cfg(not(windows))]
-        File::open(&self.test_path)
+        File::open(self.snapshot.path().join("source.pdf"))
     }
 
     pub fn read_bytes(&self) -> Result<Vec<u8>, String> {
@@ -154,10 +162,10 @@ impl Document {
         };
         #[cfg(not(windows))]
         let ptr = {
-            use std::{ffi::CString, os::unix::ffi::OsStrExt};
-            let path =
-                CString::new(source.test_path.as_os_str().as_bytes()).map_err(|e| e.to_string())?;
-            unsafe { sumi_pdf_open_path(path.as_ptr(), &mut count, error.as_mut_ptr()) }
+            use std::os::fd::IntoRawFd;
+            let file = source.reader().map_err(|e| e.to_string())?;
+            // fdopen takes an independent cursor on the same private snapshot.
+            unsafe { sumi_pdf_open_fd(file.into_raw_fd(), &mut count, error.as_mut_ptr()) }
         };
         Ok(Self {
             inner: NonNull::new(ptr).ok_or_else(|| message(&error))?,
@@ -174,6 +182,25 @@ impl Document {
         self.source.clone()
     }
 
+    pub fn page_ratio(&self, index: u32) -> Result<f64, String> {
+        let page = self.page_index(index)?;
+        let mut ratio = 0.0;
+        self.call(|doc, error| unsafe { sumi_pdf_ratio(doc, page, &mut ratio, error) })?;
+        Ok(ratio)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn render_width(&self, index: u32, requested: u32) -> Result<Bitmap, String> {
+        if requested == 0 {
+            return Err("描画する幅を指定してください。".into());
+        }
+        let ratio = self.page_ratio(index)?;
+        let width = requested.min(i32::MAX as u32) as i32;
+        let (w, h) = fitted_page_size((width, i32::MAX), ratio, 1.0);
+        let size = bounded_bitmap_size((w as u32, h as u32), FIT_PIXELS);
+        self.rasterize(index as c_int, size)
+    }
+
     pub fn render_fit(&self, index: u32, area: (i32, i32), zoom: f64) -> Result<Bitmap, String> {
         self.render_page(index, area, zoom, Some(FIT_PIXELS))
             .map(|frame| frame.bitmap)
@@ -186,9 +213,8 @@ impl Document {
         zoom: f64,
         cache_pixels: Option<u64>,
     ) -> Result<Frame, String> {
-        let page = self.page_index(index)?;
-        let mut ratio = 0.0;
-        self.call(|doc, error| unsafe { sumi_pdf_ratio(doc, page, &mut ratio, error) })?;
+        let ratio = self.page_ratio(index)?;
+        let page = index as c_int;
         let (width, height) = fitted_page_size(area, ratio, zoom);
         let requested = (width as u32, height as u32);
         let limit = view_pixel_limit(zoom);
@@ -306,6 +332,21 @@ impl Drop for Document {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[cfg(not(windows))]
+    #[test]
+    fn signing_source_keeps_the_open_revision_after_an_in_place_edit_or_replacement() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("opened.pdf");
+        std::fs::write(&path, b"opened revision").unwrap();
+        let source = SigningSource::open(&path).unwrap();
+        std::fs::write(&path, b"in-place change").unwrap();
+        assert_eq!(source.read_bytes().unwrap(), b"opened revision");
+        let replacement = dir.path().join("replacement.pdf");
+        std::fs::write(&replacement, b"other revision").unwrap();
+        std::fs::rename(replacement, &path).unwrap();
+        assert_eq!(source.read_bytes().unwrap(), b"opened revision");
+    }
 
     #[test]
     fn renders_graphics_and_antialiased_text_at_fit_and_zoom() {

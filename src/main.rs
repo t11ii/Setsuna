@@ -1,28 +1,32 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, all(target_os = "macos", mupdf_backend), test))]
 mod appearance;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, all(target_os = "macos", mupdf_backend), test))]
 mod cli;
 #[cfg(any(windows, test))]
 mod continuous;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, all(target_os = "macos", mupdf_backend), test))]
 mod highlight;
 #[cfg(all(test, mupdf_backend))]
 mod highlight_roundtrip;
-#[cfg(any(windows, test))]
+#[cfg(all(target_os = "macos", mupdf_backend))]
+mod macos_bridge;
+#[cfg(all(target_os = "macos", mupdf_backend))]
+mod macos_identity;
+#[cfg(any(windows, all(target_os = "macos", mupdf_backend), test))]
 mod pdfseal;
 #[cfg(any(windows, test))]
 mod preferences;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, all(target_os = "macos", mupdf_backend), test))]
 mod raster_size;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, all(target_os = "macos", mupdf_backend), test))]
 mod textselect;
 #[cfg(windows)]
 mod viewer;
 #[cfg(windows)]
 mod wincrypto;
-#[cfg(any(windows, all(test, mupdf_backend)))]
+#[cfg(any(windows, all(mupdf_backend, any(test, target_os = "macos"))))]
 mod winpdf;
 
 #[cfg(windows)]
@@ -39,7 +43,7 @@ fn main() {
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(windows, all(target_os = "macos", mupdf_backend), test))]
 fn write_new(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
     let folder = path
@@ -56,17 +60,17 @@ fn write_new(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, all(target_os = "macos", mupdf_backend)))]
 fn read_watermark(path: &std::path::Path) -> Result<Vec<u8>, String> {
     read_image_file(path, appearance::validate_watermark)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, all(target_os = "macos", mupdf_backend)))]
 fn read_signature_image(path: &std::path::Path) -> Result<Vec<u8>, String> {
     read_image_file(path, appearance::validate_signature_image)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, all(target_os = "macos", mupdf_backend)))]
 fn read_image_file(
     path: &std::path::Path,
     validate: impl FnOnce(&[u8]) -> Result<(), String>,
@@ -83,7 +87,43 @@ fn read_image_file(
     Ok(data)
 }
 
-#[cfg(not(windows))]
+#[cfg(all(target_os = "macos", mupdf_backend))]
 fn main() {
-    eprintln!("SumiPDF は Windows 10 / 11 用のアプリです。");
+    use std::ffi::{CString, c_char, c_int};
+    use std::os::unix::ffi::OsStrExt;
+    unsafe extern "C" {
+        fn sumi_mac_run(count: c_int, paths: *const *const c_char) -> c_int;
+    }
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.len() == 1 && args[0] == "--version" {
+        println!("Setsuna {}", env!("CARGO_PKG_VERSION"));
+    } else if cli::is_command(args.first()) {
+        if let Err(error) = cli::run(args) {
+            eprintln!("{}", serde_json::json!({"error": error}));
+            std::process::exit(1);
+        }
+    } else {
+        let mut arguments = args.iter().peekable();
+        let mut paths = Vec::new();
+        while let Some(arg) = arguments.next() {
+            if arg.as_bytes().starts_with(b"-psn_") {
+                continue;
+            }
+            // Cocoa parses its launch-time preference override from the original argv.
+            if arg == "-RestoreTabs" && arguments.peek().is_some_and(|v| *v == "YES" || *v == "NO")
+            {
+                arguments.next();
+                continue;
+            }
+            paths.push(CString::new(arg.as_bytes()).expect("OS paths cannot contain NUL"));
+        }
+        let pointers: Vec<_> = paths.iter().map(|p| p.as_ptr()).collect();
+        std::process::exit(unsafe { sumi_mac_run(pointers.len() as c_int, pointers.as_ptr()) });
+    }
+}
+
+#[cfg(not(any(windows, all(target_os = "macos", mupdf_backend))))]
+fn main() {
+    eprintln!("Build the Windows or macOS app with SUMIPDF_MUPDF_DIR set. See README.md.");
+    std::process::exit(1);
 }

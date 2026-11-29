@@ -1,0 +1,35 @@
+name: macOS
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  viewer:
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "15.0"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install verification tools
+        run: |
+          brew install uv nss poppler openssl@3
+          echo "$(brew --prefix openssl@3)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix nss)/bin" >> "$GITHUB_PATH"
+      - name: Build MuPDF
+        run: echo "SUMIPDF_MUPDF_DIR=$(bash scripts/prepareMacMupdf.sh)" >> "$GITHUB_ENV"
+      - name: Test PDF rendering and signatures
+        run: |
+          cargo test --locked -- --include-ignored
+          bash tests/macos/testIdentity.sh
+          clang -fobjc-arc -Isrc/macos -framework AppKit -framework CoreGraphics tests/macos/CanvasTests.m src/macos/canvas.m -o "$RUNNER_TEMP/CanvasTests"
+          "$RUNNER_TEMP/CanvasTests"
+      - name: Package and test the Mac application
+        run: |
+          bash scripts/packageMac.sh
+          bash tests/macos/smoke.sh target/distribution/Setsuna.app
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Setsuna-macOS
+          path: target/distribution/Setsuna*.zip

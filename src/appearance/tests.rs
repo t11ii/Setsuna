@@ -71,8 +71,8 @@ fn png_color_and_alpha_are_independent() {
 
 #[test]
 fn reject_invalid_truncated_and_oversize_images() {
-    assert!(images::decode_png(b"not a PNG").is_err());
-    assert!(images::decode_png(&vec![0; images::MAX_IMAGE_BYTES + 1]).is_err());
+    assert!(validate_watermark(b"not a PNG").is_err());
+    assert!(validate_signature_image(&vec![0; MAX_IMAGE_BYTES + 1]).is_err());
     let mut bytes = Vec::new();
     png::Encoder::new(&mut bytes, 4097, 1)
         .write_header()
@@ -198,11 +198,9 @@ fn png_and_jpeg_stay_in_the_left_half_with_the_signer_and_datetime_on_the_right(
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn native_unicode_name_is_painted_and_embedded_once() {
-    let mask = windows_text::render("飯田 岳夫 · José").unwrap();
-    assert!(mask.width > mask.height && mask.coverage.contains(&255) && mask.coverage.contains(&0));
     let mut doc = Document::with_version("1.7");
     let id = make(
         &mut doc,
@@ -214,6 +212,31 @@ fn native_unicode_name_is_painted_and_embedded_once() {
     )
     .unwrap();
     let form = doc.get_object(id).unwrap().as_stream().unwrap();
+    let objects = form
+        .dict
+        .get(b"Resources")
+        .unwrap()
+        .as_dict()
+        .unwrap()
+        .get(b"XObject")
+        .unwrap()
+        .as_dict()
+        .unwrap();
+    let signer = objects
+        .get_deref(b"Signer", &doc)
+        .unwrap()
+        .as_stream()
+        .unwrap();
+    let mask = signer
+        .dict
+        .get_deref(b"SMask", &doc)
+        .unwrap()
+        .as_stream()
+        .unwrap();
+    let dimension = |key: &[u8]| mask.dict.get(key).unwrap().as_i64().unwrap();
+    let coverage = mask.get_plain_content().unwrap();
+    assert!(dimension(b"Width") > dimension(b"Height"));
+    assert!(coverage.contains(&255) && coverage.contains(&0));
     let ops = Content::decode(&form.content).unwrap().operations;
     assert_eq!(
         ops.iter()

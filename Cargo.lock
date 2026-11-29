@@ -621,8 +621,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "sumi-pdf"
-version = "0.10.0"
+name = "setsuna"
+version = "0.12.0"
 dependencies = [
  "cc",
  "embed-resource",

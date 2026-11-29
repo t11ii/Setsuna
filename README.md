@@ -1,20 +1,30 @@
-# SumiPDF
+# Setsuna
 
-Windows x64 用の小さな PDF ビューアーです。複数の PDF をタブで開き、縦にスクロールして読み進められます。4色の蛍光ペン・下線と電子署名にも対応します。アプリ本体は Rust 製の単一 EXE です。
+Setsuna（旧 SumiPDF）は Windows と macOS 用の PDF ビューアーです。両方のアプリが同じ MuPDF エンジンで PDF を描画し、文字選択・検索、4色の蛍光ペン・下線、電子署名に対応します。
 
-## 使い方
+## Mac で使う
 
-1. **[最新リリース](https://github.com/t11ii/Setsuna/releases/latest)** から Windows x64 用の ZIP をダウンロードし、展開して `SumiPDF.exe` を起動します。対象は Windows 11 と Windows 10 バージョン 1709 以降の x64 環境です。
-2. PDF をウィンドウにドロップするか、**Open…**（Ctrl + O）で選びます。複数選ぶと、それぞれが同じウィンドウのタブに開きます。エクスプローラーの「プログラムから開く」や `SumiPDF.exe "契約書.pdf" "別紙.pdf"` でも開けます。
+1. Apple Silicon Mac では `SetsunaMacArm64.zip` を展開し、`Setsuna.app` をアプリケーションフォルダに移して開きます。動作対象は macOS 15 以降です。バージョンはウィンドウ上部と **Setsuna → About Setsuna** に表示されます。
+2. **⌘O** で PDF を開きます。Finder から「このアプリケーションで開く」で渡した PDF やドロップした PDF もタブで開きます。トラックパッドでページを縦にスクロールでき、ピンチで拡大・縮小できます。**⌘0** で幅に合わせ、**⌘J** で指定ページへ移ります。前回のタブとページを復元するかは **Setsuna → Restore Previous Tabs at Startup** で切り替えられます。
+3. **⌘F** で検索し、**⌘G / ⇧⌘G** で一致箇所を移動します。本文をドラッグして **⌘C** でコピー、**⇧⌘H** で蛍光ペン、**⇧⌘U** で下線を引けます。色は **Tools → Annotation Color** で選び、**⇧⌘S** で注釈付きコピーを保存します。文字選択には PDF に収録されたテキストとフォント情報を使います。
+4. **⌘S** で空の署名フィールドを選ぶか、ページ上をドラッグして署名枠を作ります。**Choose from Keychain…** で秘密鍵付きの署名用証明書を選択できます。`.pfx` または `.p12` ファイルを使う場合は **Open PFX / PKCS#12 file…** を選びます。ファイルはメモリー上で読み込みます。次回起動時には PFX のパスを呼び出せます。パスワードは入力の都度使います。
+5. **Tools → Signature Appearance** で署名欄の左半分に置く PNG・JPEG や背景の透かし PNG を設定できます。署名済み PDF への追加署名は、既存の署名が許す位置で行います。新しいファイル名で保存すると、署名済みのページが別タブに開きます。
+
+Mac の CLI は `Setsuna.app/Contents/MacOS/Setsuna` です。`--help` で書式を確認できます。`--inspect`、`--preview`、`--sign` のページ番号と座標の指定は Windows 版と共通です。PFX のパスワードを非対話で渡すときは、秘密を扱うツールの出力を `--pfx FILE --password-stdin` にパイプします。
+
+## Windows で使う
+
+1. Windows x64 用の ZIP を展開し、`Setsuna.exe` を起動します。対象は Windows 11 と Windows 10 バージョン 1709 以降の x64 環境です。旧版の設定フォルダがある場合は、その保存済みの証明書設定とタブ履歴を引き継ぎます。旧 SumiPDF の公開版も同じリポジトリから入手できます。[GitHub Releases](https://github.com/t11ii/Setsuna/releases)
+2. PDF をウィンドウにドロップするか、**Open…**（Ctrl + O）で選びます。複数選ぶと、それぞれが同じウィンドウのタブに開きます。エクスプローラーの「プログラムから開く」や `Setsuna.exe "契約書.pdf" "別紙.pdf"` でも開けます。
 3. ホイールまたはタッチパッドで縦にスクロールすると、ページの境目をまたいで読めます。タブをクリックして別の文書に移り、戻ると読んでいた位置・倍率・未保存の注釈が復元されます。各タブの × でその文書を閉じます。Ctrl + W は現在のタブを閉じます。
 
-バージョンはウィンドウ左上のタイトルに表示されます。起動前は、エクスプローラーで `SumiPDF.exe` を右クリックし、**プロパティ → 詳細 → 製品バージョン** で確認できます。
+バージョンはウィンドウ左上のタイトルに表示されます。起動前は、エクスプローラーで `Setsuna.exe` を右クリックし、**プロパティ → 詳細 → 製品バージョン** で確認できます。
 
 ウィンドウは濃いグレー、PDF のページは原本の色で表示します。メニューやツールチップは英語で表示します。`?`（Shift + /）を押すとショートカット一覧が開き、Esc で閉じられます。ウィンドウのシステムメニュー（Alt + Space）の **Keyboard shortcuts…** からも開けます。左右の矢印の間にあるページ番号をクリックすると、指定したページに移動します。注釈や署名を付けるときは対象ページを単独で表示し、ツールを閉じると連続表示に戻ります。
 
 ### 前回のタブを開く
 
-PDF を指定せずに SumiPDF を起動すると、前回終了時のタブ、選択していたタブ、各 PDF のページ番号を復元します。見つからないファイルは読み飛ばします。初期設定はオンです。**Alt + Space → Restore previous tabs at startup** で切り替えられます。PDF を指定して起動した場合は指定したファイルが開きます。
+PDF を指定せずに Setsuna を起動すると、前回終了時のタブ、選択していたタブ、各 PDF のページ番号を復元します。見つからないファイルは読み飛ばします。初期設定はオンです。**Alt + Space → Restore previous tabs at startup** で切り替えられます。PDF を指定して起動した場合は指定したファイルが開きます。
 
 ### 文書内を検索する
 
@@ -39,7 +49,7 @@ PDF を指定せずに SumiPDF を起動すると、前回終了時のタブ、�
 1. **Sign PDF…** を押し、署名位置の一覧で記入先を選びます。PDF に空の署名フィールドがあれば、ページ番号と名前が表示されます。印刷された署名欄やスキャンには **Draw signature box** を選び、欄を囲みます。青枠が署名の表示位置です。従来の不可視署名も選べます。
 2. **Signature appearance** を開き、**Choose signature image…** で署名欄の左半分に置く PNG または JPEG を選びます。画像は縦横比と PNG の透明部分を保って配置します。**Show certificate name on the left** で氏名表示に戻せます。署名画像と透かしの選択は次回の署名に引き継ぎます。
 
-   同じメニューで背景に標準模様、自分の PNG、または **Choose Acrobat watermark PDF…** から1ページの PDF を指定できます。**Create watermark…** で文字・書体・外枠・色・手描きを組み合わせた透過 PNG を作り、**Choose PNG…** から背景に読み込めます。作成した PNG は署名画像にも使えます。編集用の SVG も書き出せます。[透かしデザイナー](dist/watermarkDesigner.html)
+   背景には標準の紙模様を使えます。自分の透かしを使うときは、同じメニューの **Choose PNG…** で透過 PNG を、または **Choose Acrobat watermark PDF…** で1ページの PDF を選びます。
 3. 鍵アイコンの **Choose from the Windows certificate store** を押します。「現在のユーザー」と「ローカル コンピューター」の両方の「個人」ストアから、秘密鍵付きで有効な署名用証明書を探します。同じ氏名の候補があるときは、**View details** で発行者や有効期限を確認できます。自分の証明書を選ぶと画面下部に署名者名が表示されます。
 
    **PFX ファイルをお持ちの場合**は、鍵アイコンの右隣にある **Load certificate from PFX** を押します。`.pfx` または `.p12` を開き、パスワードを入力してください。ファイルに署名用証明書が複数あれば、使用する証明書を選べます。証明書のファイルと署名者を記憶するので、次回は **Sign and save…** に進めます。パスワードの入力も省略するには、最初の入力時に **Remember password on this PC** にチェックを入れます。パスワードは Windows の DPAPI で現在のユーザー向けに暗号化します。ファイルを交換した場合は再度選択してください。
@@ -49,13 +59,13 @@ PDF を指定せずに SumiPDF を起動すると、前回終了時のタブ、�
 
 Windows ストアで選んだ証明書も、次回の署名時に呼び出せます。記憶した証明書と PFX の保存パスワードは、ウィンドウ左上のシステムメニュー（Alt + Space）の **Forget saved signing certificate** で消去できます。
 
-初めて署名するときは、Acrobat DC 用に自分で設定した `%APPDATA%\Adobe\Acrobat\DC\Security\SignatureLogo.pdf` があれば、署名背景に使います。そのファイルがなければ SumiPDF の紙模様が初期値です。Acrobat 内蔵の Adobe PDF ロゴは Adobe の許諾を要するため、公開版には含めていません。[Acrobat の透かし設定](https://www.adobe.com/devnet-docs/acrobatetk/tools/DigSigDC/appearances.html) · [Adobe のロゴ利用条件](https://www.adobe.com/legal/permissions/trademarks.html)
+初めて署名するときは、Acrobat DC 用に自分で設定した `%APPDATA%\Adobe\Acrobat\DC\Security\SignatureLogo.pdf` があれば、署名背景に使います。そのファイルがなければ Setsuna の紙模様が初期値です。Acrobat 内蔵の Adobe PDF ロゴは Adobe の許諾を要するため、公開版には含めていません。[Acrobat の透かし設定](https://www.adobe.com/devnet-docs/acrobatetk/tools/DigSigDC/appearances.html) · [Adobe のロゴ利用条件](https://www.adobe.com/legal/permissions/trademarks.html)
 
 ### 別の人が署名した PDF に自分の署名を追加する
 
 受け取った署名済み PDF を開き、**Sign PDF…** で自分の署名欄を選びます。通常の承認署名で位置に制限がなければ、空いている場所をドラッグして新しい署名欄も作れます。鍵アイコンで自分の証明書を選び、**Sign and save…** を押すと、元ファイルの末尾に自分の署名を追記したコピーを保存します。先に署名した人の署名はその時点の版を、自分の署名は先の署名を含む新しい版を保護します。
 
-文書の証明設定や既存署名による欄のロックがある場合、SumiPDF では許可された既存の空欄を使います。変更が禁止された文書や対象欄がすべてロックされた文書には追加署名できません。先の署名者や証明書の信頼性は、必要に応じて署名前に Acrobat Reader などの署名パネルで確認してください。
+文書の証明設定や既存署名による欄のロックがある場合、Setsuna では許可された既存の空欄を使います。変更が禁止された文書や対象欄がすべてロックされた文書には追加署名できません。先の署名者や証明書の信頼性は、必要に応じて署名前に Acrobat Reader などの署名パネルで確認してください。
 
 ### Claude Code・Codex から署名する
 
@@ -92,26 +102,43 @@ Windows ストアで選んだ証明書も、次回の署名時に呼び出せま
 
 ## ビルドと検証
 
+### macOS
+
+macOS 15 以降、Command Line Tools（macOS 15 以降の SDK）、Rust stable、uv を使います。次のコマンドで MuPDF 1.28.7 の公式ソースの SHA-256 を検証し、現在の Mac のアーキテクチャ向けにビルドします。
+
+```sh
+bash scripts/packageMac.sh
+open target/distribution/Setsuna.app
+```
+
+同じディレクトリにアプリ ZIP と対応するソース一式 `SetsunaSource.zip` が作成されます。ローカルビルドは ad-hoc コード署名です。ソース ZIP を展開してビルドする場合は `CARGO_NET_OFFLINE=true bash scripts/packageMac.sh` を使えます。ダウンロード済みの MuPDF ソースアーカイブを使うには `SUMIPDF_MUPDF_SOURCE_ARCHIVE` にそのパスを指定します。
+
+```sh
+export SUMIPDF_MUPDF_DIR="$(bash scripts/prepareMacMupdf.sh)"
+export MACOSX_DEPLOYMENT_TARGET=15.0
+cargo test --locked -- --include-ignored
+bash tests/macos/testIdentity.sh
+bash tests/macos/testWindow.sh
+bash tests/macos/smoke.sh target/distribution/Setsuna.app
+```
+
+外部署名検証には OpenSSL、NSS、Poppler を使用します。証明書のテストは一時フォルダに作成した鍵を使います。ウィンドウテストはログイン中の Mac で実際に PDF を開き、描画・ページ移動・検索とタブの開閉を確認します。
+
+### Windows
+
 Windows x64 の Rust stable、PowerShell 7、Visual Studio 2022 Build Tools の C++ デスクトップ開発ワークロードでビルドできます。
 
 ```powershell
-cargo test --locked
 $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "-C target-feature=+crt-static"
 ./scripts/prepareMupdf.ps1
+cargo test --locked --target x86_64-pc-windows-msvc
 cargo build --release --locked --target x86_64-pc-windows-msvc
-./tests/smoke.ps1 -Executable ./target/x86_64-pc-windows-msvc/release/SumiPDF.exe
+./tests/smoke.ps1 -Executable ./target/x86_64-pc-windows-msvc/release/Setsuna.exe
 ```
 
 Windows 用のテストは一時証明書を使う署名、改ざん検出、実際の PDF のレンダリングを扱います。PowerShell 7 のスモークテストは、複数の PDF を開き、タブ切り替え、未保存の注釈の復元、署名位置の選択を検査します。240 ページのテスト文書では、ページをまたぐスクロールや連続操作後の表示位置を調べ、操作時間とワーキングセットを記録します。CLI テストは現在のユーザーの個人ストアに一時証明書を作り、管理者権限のある Windows CI ではローカル コンピューターの個人ストアに追加署名用の一時証明書も作ります。PNG を指定した署名と原本のハッシュを検査した後、証明書とテスト鍵を削除します。同じ検査を実行する [Windows CI](.github/workflows/windows.yml) も付属しています。
 
 Windows CI の手動実行で `compare_startup` を選ぶと、同じ Windows ランナーで今回ビルドした EXE と v0.9.8 を、保存済みタブのない状態から交互に起動します。ウィンドウが見えるまでと、PDF の最初のページが見えるまでを計測し、中央値と95パーセンタイルを記録します。
-
-macOS では MuPDF の公式ソースを展開し、同梱ライブラリと一緒にビルドすると描画と文字選択もテストできます。
-
-```sh
-make -C /path/to/mupdf-1.28.7-source -j 8 build=release USE_SYSTEM_LIBS=no HAVE_GLUT=no HAVE_X11=no HAVE_TESSERACT=no HAVE_LIBARCHIVE=no HAVE_CURL=no HAVE_ZINT=no HAVE_LEPTONICA=no libs
-export SUMIPDF_MUPDF_DIR=/path/to/mupdf-1.28.7-source
-```
 
 OpenSSL、NSS の certutil・pk12util、Poppler の pdfsig、pdftotext、pdftoppm が使える環境では、以下で外部検証テストも実行できます。保存した PDF を画像に描画し、蛍光ペンと下線の4色、複数行の選択範囲、回転・トリミング後の位置を確認します。追加署名では別々のテスト証明書を使い、2 件の署名の有効性、署名後に変更された版の検出、両方の署名欄の描画を検査します。
 
@@ -121,6 +148,6 @@ cargo test --locked -- --include-ignored
 
 ## ライセンスと対応するソース
 
-SumiPDF は GNU Affero General Public License version 3（AGPL-3.0-only）で配布します。ライセンス本文と依存コンポーネントの表示は、Windows ZIP に同梱します。[LICENSE](LICENSE) · [第三者ライセンス](THIRD-PARTY-NOTICES.md)
+Setsuna は GNU Affero General Public License version 3（AGPL-3.0-only）で配布します。ライセンス本文と依存コンポーネントの表示は、Windows ZIP と Mac アプリの `Contents/Resources` に同梱します。[LICENSE](LICENSE) · [第三者ライセンス](THIRD-PARTY-NOTICES.md)
 
-配布する Windows ZIP と同じ場所に `SumiPDFSource.zip` を置きます。アプリ本体、MuPDF 1.28.7 のソース、固定された Rust 依存関係とビルド手順を含みます。ソース ZIP を展開した場合は、`./scripts/prepareMupdf.ps1` に続いて `cargo build --release --locked --offline --target x86_64-pc-windows-msvc` でビルドできます。
+`SetsunaSource.zip` にはアプリ本体、MuPDF 1.28.7 のソース、固定された Rust 依存関係、両 OS のビルド手順を収録します。Windows 上では `./scripts/prepareMupdf.ps1` の後に `cargo build --release --locked --offline --target x86_64-pc-windows-msvc` を実行します。macOS から MinGW-w64 で Windows x64 版を作る手順も同梱しています。[Windows クロスビルド](scripts/crossWindows.sh)

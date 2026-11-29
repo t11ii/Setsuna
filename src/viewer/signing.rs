@@ -9,7 +9,6 @@ use crate::{
     wincrypto::{CertificateSelection, SigningCertificate},
 };
 use std::{
-    os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
     ptr::null,
     sync::Arc,
@@ -19,7 +18,6 @@ use windows_sys::Win32::{
     Graphics::Gdi::HFONT,
     UI::{
         Input::KeyboardAndMouse::{EnableWindow, SetFocus},
-        Shell::ShellExecuteW,
         WindowsAndMessaging::*,
     },
 };
@@ -604,7 +602,6 @@ impl App {
                     path,
                 });
             }
-            3 => return open_designer(self.hwnd),
             choice @ (5 | 6) => {
                 session.signature_image = if choice == 6 {
                     let Some(path) = dialog::choose(self.hwnd, dialog::Purpose::SignatureImage)?
@@ -725,7 +722,6 @@ fn appearance_menu(
             4,
             wide(&label("Choose &Acrobat watermark PDF…", pdf)).as_ptr(),
         );
-        AppendMenuW(menu, MF_STRING, 3, wide("Create watermark…").as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         AppendMenuW(
             menu,
@@ -753,35 +749,6 @@ fn appearance_menu(
         choice
     };
     Ok(result)
-}
-
-fn open_designer(owner: HWND) -> Result<(), String> {
-    let path = std::env::current_exe()
-        .map_err(|e| e.to_string())?
-        .with_file_name("watermarkDesigner.html");
-    if !path.is_file() {
-        notice(
-            owner,
-            "Place watermarkDesigner.html from the ZIP in the same folder as SumiPDF.exe. You can also choose an existing PNG from the watermark menu.",
-            false,
-        );
-        return Ok(());
-    }
-    let file: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    let result = unsafe {
-        ShellExecuteW(
-            owner,
-            wide("open").as_ptr(),
-            file.as_ptr(),
-            null(),
-            null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    if result as isize <= 32 {
-        return Err("Could not open the watermark designer in your browser.".into());
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -181,7 +181,7 @@ fn cjk(ch: char) -> bool {
     matches!(ch as u32, 0x2e80..=0x30ff | 0x3400..=0x9fff | 0xf900..=0xfaff | 0xff01..=0xffef | 0x20000..=0x323af)
 }
 
-fn word_gap(a: UnitRect, b: UnitRect, direction: Direction) -> bool {
+pub(super) fn word_gap(a: UnitRect, b: UnitRect, direction: Direction) -> bool {
     let (gap, scale) = match direction {
         Direction::Right => (b.left - a.right, (a.right - a.left).max(b.right - b.left)),
         Direction::Left => (a.left - b.right, (a.right - a.left).max(b.right - b.left)),
