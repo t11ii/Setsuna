@@ -615,11 +615,24 @@ try {
         [SumiSmoke]::Click($window, 118)
         Wait-HighlightState $viewer $window '100% of fit size' $true
         [SumiSmoke]::Click($window, 109)
-        $annotated = Join-Path $dir '契約 & notes.pdf'
-        [SumiSmoke]::SetFileName((Wait-Dialog $viewer.Id 'Save an annotated copy'), $annotated)
-        Wait-SavedCopy $window '契約 & notes.pdf' $false
-        if (!(Test-Path -LiteralPath $annotated) -or [SumiSmoke]::ReadText($window).Contains('*')) {
+        # The native Save dialog can choose a recent folder and does not always
+        # expose its filename edit control. Accept the viewer's proposed name.
+        $annotatedName = [IO.Path]::GetFileNameWithoutExtension($fixture) + '-highlighted.pdf'
+        [SumiSmoke]::AcceptFileDialog((Wait-Dialog $viewer.Id 'Save an annotated copy'))
+        Wait-SavedCopy $window $annotatedName $false
+        if ([SumiSmoke]::ReadText($window).Contains('*')) {
             throw 'The annotated copy was not saved cleanly.'
+        }
+        # Use the actual clipboard destination on the disposable runner only.
+        if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+            [SumiSmoke]::Click($window, 150)
+            $annotated = [ReadingProbe]::CopiedFile($window)
+            if ([IO.Path]::GetFileName($annotated) -cne $annotatedName -or
+                !(Test-Path -LiteralPath $annotated -PathType Leaf) -or
+                ![Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($annotated)).Contains('/Underline')) {
+                throw "Expected Copy file to select the PDF with the restored underline. Got '$annotated'."
+            }
+            Write-Host 'Verified the saved annotated PDF and the Copy file clipboard destination.'
         }
         [SumiSmoke]::Click($window, 153)
     }

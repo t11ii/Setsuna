@@ -111,6 +111,7 @@ function Test-SigningPreferences([string]$ExecutablePath, [string]$InputPdf, [st
     foreach ($run in 1..4) {
         # Exercise the proposed filename after picking artwork in a different folder.
         $basename = "Preference test $run $([guid]::NewGuid().ToString('N'))"
+        if ($run -eq 4) { $basename = "契約 & $basename" }
         $runPdf = Join-Path $Folder "$basename.pdf"
         $savedName = "$basename-signed.pdf"
         Copy-Item -LiteralPath $InputPdf -Destination $runPdf
