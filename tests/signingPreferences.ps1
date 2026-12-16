@@ -161,11 +161,33 @@ function Test-SigningPreferences([string]$ExecutablePath, [string]$InputPdf, [st
             if ([SumiSmoke]::IsWindowEnabled([SumiSmoke]::GetDlgItem($window, 108))) {
                 throw 'The signed copy is offering to edit annotations.'
             }
+            $copiedFile = $null
+            if ([SumiSmoke]::GetDlgItem($window, 118) -ne [IntPtr]::Zero) {
+                Wait-SavedCopy $window $savedName $true
+                if ($run -eq 4) {
+                    # Only exercise the live clipboard on a disposable CI runner.
+                    if ($env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+                        [SumiSmoke]::Click($window, 150)
+                        $copiedFile = [ReadingProbe]::CopiedFile($window)
+                    }
+                    [SumiSmoke]::Click($window, 152)
+                    $timer = [Diagnostics.Stopwatch]::StartNew()
+                    while ([ReadingProbe]::TabCount($window) -ne 1 -and $timer.ElapsedMilliseconds -lt 5000) {
+                        Start-Sleep -Milliseconds 25
+                    }
+                    if ([ReadingProbe]::TabCount($window) -ne 1 -or ![SumiSmoke]::ReadText($window).Contains($savedName)) {
+                        throw 'Close original should leave the signed copy open.'
+                    }
+                }
+            }
             $expectedWatermark = @('pdf', 'png', 'pdf', 'builtin')[$run - 1]
             if ($run -lt 4) {
                 $original = [IO.Path]::GetFileName($runPdf)
                 [ReadingProbe]::ClickTab($window, $original)
                 [void](Wait-Page $viewer $original '2 / 2' ([Diagnostics.Stopwatch]::StartNew()) -Quiet)
+                if ([SumiSmoke]::IsWindowVisible([SumiSmoke]::GetDlgItem($window, 150))) {
+                    throw 'Saved-file actions followed the user into the original tab.'
+                }
                 [SumiSmoke]::Click($window, 107)
                 Wait-SignatureState $window "Signer: $($Identity.Name)" $true $true
                 if ($run -eq 3) {
@@ -191,7 +213,12 @@ function Test-SigningPreferences([string]$ExecutablePath, [string]$InputPdf, [st
                 if ([IO.Path]::GetFileName($path) -ceq $savedName) { $path }
             })
             if ($signedPaths.Count -ne 1) { throw "Expected a saved tab for $savedName." }
-            try { Assert-GuiSignature $signedPaths[0] $Identity.Thumbprint $expectedWatermark $expectedImage }
+            try {
+                if ($copiedFile -and $copiedFile -ne $signedPaths[0]) {
+                    throw "Copy file targeted the wrong PDF: $copiedFile"
+                }
+                Assert-GuiSignature $signedPaths[0] $Identity.Thumbprint $expectedWatermark $expectedImage
+            }
             finally { Remove-Item -LiteralPath $signedPaths[0] }
         } finally {
             if (!$viewer.HasExited) { $viewer.Kill(); $viewer.WaitForExit() }

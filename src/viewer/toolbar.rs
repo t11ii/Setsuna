@@ -36,13 +36,18 @@ pub(super) const NEXT_PAGE: Icon = icon("\u{e76c}", w!("Next page (→)"));
 pub(super) const ZOOM_OUT: Icon = icon("\u{e71f}", w!("Zoom out (Ctrl+−)"));
 pub(super) const ZOOM_IN: Icon = icon("\u{e8a3}", w!("Zoom in (Ctrl++)"));
 pub(super) const FIT_PAGE: Icon = icon("\u{e9a6}", w!("Fit page (Ctrl+0)"));
+pub(super) const PAGE_WIDTH: Icon = icon("\u{e745}", w!("Fit width (Ctrl+1)"));
 pub(super) const FIND: Icon = icon("\u{e721}", w!("Find text (Ctrl+F)"));
 pub(super) const PREVIOUS_MATCH: Icon = icon("\u{e70e}", w!("Previous match (Shift+F3)"));
 pub(super) const NEXT_MATCH: Icon = icon("\u{e70d}", w!("Next match (F3)"));
 pub(super) const CLOSE_FIND: Icon = icon("\u{e711}", w!("Close Find (Esc)"));
+pub(super) const EDIT_TOOLS: Icon = icon("\u{e70f}", w!("Edit"));
+const DONE_EDITING: Icon = icon("\u{e73e}", w!("Done"));
 pub(super) const MARKER: Icon = icon("\u{e7e6}", w!("Highlight (H)"));
 pub(super) const UNDERLINE_TEXT: Icon = icon("\u{e8dc}", w!("Underline (U)"));
+pub(super) const ERASE_MARK: Icon = icon("\u{e75c}", w!("Eraser (E)"));
 pub(super) const UNDO_MARK: Icon = icon("\u{e7a7}", w!("Undo (Ctrl+Z)"));
+pub(super) const REDO_MARK: Icon = icon("\u{e7a6}", w!("Redo (Ctrl+Y or Ctrl+Shift+Z)"));
 pub(super) const SAVE_ANNOTATIONS: Icon = icon("\u{e74e}", w!("Save annotations… (Ctrl+Shift+S)"));
 pub(super) const SIGN_PDF: Icon = icon("\u{e76d}", w!("Sign PDF… (Ctrl+S)"));
 pub(super) const PFX: Icon = icon("\u{e8b5}", w!("Load certificate from PFX"));
@@ -53,6 +58,7 @@ pub(super) const DEFAULT_WATERMARK: Icon =
 const CUSTOM_WATERMARK: Icon = icon("\u{e8b9}", w!("Signature appearance (custom watermark)"));
 pub(super) const CONFIRM: Icon = icon("\u{e8fb}", w!("Sign and save… (Ctrl+S)"));
 pub(super) const CANCEL: Icon = icon("\u{e711}", w!("Cancel (Esc)"));
+pub(super) const DISMISS_COPY: Icon = icon("\u{e711}", w!("Dismiss saved file actions (Esc)"));
 
 pub(super) struct Toolbar {
     parent: HWND,
@@ -157,7 +163,7 @@ impl Toolbar {
     }
 
     fn create_button(&mut self, id: usize, icon: Icon, visibility: u32) -> Result<HWND, String> {
-        let toggle = matches!(id, HIGHLIGHT | UNDERLINE);
+        let toggle = matches!(id, HIGHLIGHT | UNDERLINE | ERASER | FIT_WIDTH | EDIT_DOCK);
         let style = if toggle {
             (BS_CHECKBOX | BS_PUSHLIKE) as u32
         } else {
@@ -224,6 +230,14 @@ impl Toolbar {
             }
         }
         result
+    }
+
+    pub(super) fn edit_mode(&self, button: HWND, editing: bool) -> Result<(), String> {
+        let icon = if editing { DONE_EDITING } else { EDIT_TOOLS };
+        self.describe(button, icon.label, TTM_UPDATETIPTEXTW)?;
+        set_text(button, icon.glyph);
+        unsafe { SendMessageW(button, BM_SETCHECK, usize::from(editing), 0) };
+        Ok(())
     }
 
     pub fn watermark(&self, button: HWND, custom: bool) -> Result<(), String> {
@@ -509,8 +523,8 @@ mod tests {
                     assert_eq!(caption[0], 0xe711, "{name}: {index}");
                 }
             }
-            assert_eq!(indices.len(), 19);
-            assert_eq!(ui.toolbar.buttons.len(), 20);
+            assert_eq!(indices.len(), 23);
+            assert_eq!(ui.toolbar.buttons.len(), 24);
             let (tip, name) = labels(&ui.toolbar, ui.color);
             assert_eq!(tip, "Markup color");
             assert_eq!(name, tip);
@@ -531,7 +545,7 @@ mod tests {
             let p = theme::palette();
             if !p.high_contrast {
                 let surface = |button| snapshot(button, dc, |image, _| GetPixel(image, 3, 3));
-                for toggle in [ui.highlighter, ui.underline] {
+                for toggle in [ui.highlighter, ui.underline, ui.eraser, ui.fit_width] {
                     assert_eq!(surface(toggle), p.chrome);
                     SendMessageW(toggle, BM_SETCHECK, 1, 0);
                     assert_eq!(SendMessageW(toggle, BM_GETCHECK, 0, 0), 1);
@@ -579,7 +593,9 @@ mod tests {
                 assert_ne!(GetWindowRect(button, &mut bounds), 0);
                 bounds.top
             };
-            for (width, wraps) in [(440, true), (523, true), (524, false), (900, false)] {
+            Controls::layout(parent);
+            let wide_canvas = top(ui.canvas);
+            for (width, compact) in [(440, true), (607, true), (608, false), (900, false)] {
                 SetWindowPos(
                     parent,
                     null_mut(),
@@ -594,17 +610,58 @@ mod tests {
                     let bounds = rect(button);
                     assert_eq!((bounds.right, bounds.bottom), (side, side));
                 }
-                assert_eq!(
-                    top(ui.highlighter) > top(ui.find_button),
-                    wraps,
-                    "width {width}"
-                );
+                assert_eq!(Controls::shown(ui.edit_dock), compact);
+                assert!(Controls::shown(ui.find_button));
+                assert_eq!(Controls::shown(ui.highlighter), !compact);
+                assert_eq!(labels(&ui.toolbar, ui.edit_dock).1, "Edit");
+                if compact {
+                    ui.set_dock_editing(true).unwrap();
+                    assert!(!Controls::shown(ui.find_button));
+                    assert!(Controls::shown(ui.highlighter));
+                    assert!(Controls::shown(ui.color));
+                    assert_eq!(top(ui.edit_dock), top(ui.highlighter));
+                    assert_eq!(
+                        labels(&ui.toolbar, ui.edit_dock),
+                        ("Done".into(), "Done".into())
+                    );
+                    assert_eq!(top(ui.canvas), wide_canvas);
+                    ui.set_dock_editing(false).unwrap();
+                    assert!(Controls::shown(ui.find_button));
+                    assert!(!Controls::shown(ui.color));
+                } else {
+                    assert_eq!(top(ui.highlighter), top(ui.find_button));
+                }
+                assert_eq!(top(ui.canvas), wide_canvas);
                 assert_eq!(
                     icons.map(|button| glyph_pixels(button, dc)),
                     reference,
                     "width {width}"
                 );
             }
+            ShowWindow(parent, SW_SHOWNOACTIVATE);
+            SetFocus(ui.highlighter);
+            SetWindowPos(
+                parent,
+                null_mut(),
+                0,
+                0,
+                dips(parent, 440),
+                480,
+                SWP_NOMOVE | SWP_NOZORDER,
+            );
+            Controls::layout(parent);
+            assert_eq!(GetFocus(), ui.edit_dock);
+            SetWindowPos(
+                parent,
+                null_mut(),
+                0,
+                0,
+                dips(parent, 900),
+                480,
+                SWP_NOMOVE | SWP_NOZORDER,
+            );
+            Controls::layout(parent);
+            assert_eq!(GetFocus(), ui.canvas);
             ReleaseDC(parent, dc);
             ui.toolbar.clear_names();
             DestroyWindow(parent);

@@ -470,10 +470,12 @@ impl App {
             self.checking_fields = Some(revision);
         }
         let bar = self.ui.ensure_signing(self.hwnd)?;
+        self.dismiss_copy();
         let session = Session::restore(self.hwnd);
         self.ui
             .toolbar
             .watermark(bar.watermark, session.watermark.is_some())?;
+        self.ui.set_dock_editing(false)?;
         self.tool = None;
         self.request_text()?;
         self.signing = Some(session);
@@ -508,7 +510,7 @@ impl App {
             return Ok(());
         };
         self.known_signed = choices.already_signed;
-        if choices.already_signed && !self.marks.is_empty() {
+        if choices.already_signed && !self.edits.marks().is_empty() {
             return Err("This PDF is already signed. Undo all unsaved annotations before adding another signature.".into());
         }
         let preferred = choices.preferred(self.page);
@@ -532,7 +534,7 @@ impl App {
         let index = unsafe { SendMessageW(bar.position, CB_GETCURSEL, 0, 0) };
         session.selected = usize::try_from(index).ok();
         if let Some((page, _)) = session.placement() {
-            self.page_to(page);
+            self.jump_to(page);
             self.scale(1.0);
         }
         self.sync_signature();

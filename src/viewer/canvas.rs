@@ -1,11 +1,12 @@
 //! The UI thread owns surfaces intersecting the viewport and its immediate
 //! neighbors. Reading and editing share the same Win32 painting path.
-use super::{dips, rect, wide};
+use super::{Tool, dips, rect, wide};
 use crate::continuous::{Layout, Position};
 use crate::highlight::{
     HIGHLIGHT_OPACITY, Mark, MarkColor, MarkKind, MarkStyle, TextRun, UnitRect,
 };
-use crate::raster_size::{FIT_PIXELS, fitted_page_size, view_pixel_limit};
+use crate::history::{Location, mark_at};
+use crate::raster_size::{FIT_PIXELS, Zoom, fitted_page_size, view_pixel_limit};
 use crate::textselect::TextLayout;
 use crate::winpdf::{Bitmap, Frame};
 use std::{
@@ -28,6 +29,7 @@ const RELEASE_IDLE_CAPTURE: u32 = WM_APP + 41;
 #[derive(Clone, Copy)]
 enum Drag {
     Pan((i32, i32)),
+    Erase(usize),
     Signature((f32, f32)),
     Highlight {
         origin: (f32, f32),
@@ -76,7 +78,7 @@ struct PageArea {
     h: i32,
 }
 
-pub(super) type Quality = ((i32, i32), u64);
+pub(super) type Quality = ((i32, i32), Zoom);
 
 struct CachedPage {
     quality: Quality,
@@ -89,10 +91,9 @@ struct Reading {
     frames: BTreeMap<u32, CachedPage>,
 }
 
-#[derive(Clone, Copy, Default)]
-pub struct ViewPosition {
-    anchor: Option<Position>,
-    pan: (i32, i32),
+pub(super) enum Edit {
+    Add(Mark),
+    Erase(usize),
 }
 
 impl PageArea {
@@ -129,11 +130,11 @@ pub struct Canvas {
     pub visible_range: Option<(u32, u32)>,
     pub text: String,
     pub empty: bool,
-    pub zoom: f64,
+    pub zoom: Zoom,
     offset: (i32, i32),
     drag: Option<Drag>,
     capture_window: HWND,
-    tool: Option<MarkStyle>,
+    tool: Option<Tool<MarkStyle>>,
     page: u32,
     text_layout: Option<TextLayout>,
     text_selection_enabled: bool,
@@ -141,7 +142,7 @@ pub struct Canvas {
     selection: Option<Selection>,
     marks: Vec<Mark>,
     preview: Vec<TextRun>,
-    completed: VecDeque<Mark>,
+    completed: VecDeque<Edit>,
     draw_signature: bool,
     signature: Option<UnitRect>,
     signature_preview: Option<UnitRect>,
@@ -150,7 +151,7 @@ pub struct Canvas {
     pub headline: HFONT,
 }
 
-thread_local! { pub static VIEW: RefCell<Canvas> = RefCell::new(Canvas { empty: true, zoom: 1.0, ..Default::default() }); }
+thread_local! { pub static VIEW: RefCell<Canvas> = RefCell::new(Canvas { empty: true, ..Default::default() }); }
 
 pub fn redraw(hwnd: HWND) {
     unsafe {
@@ -221,9 +222,11 @@ impl Canvas {
         self.single_quality = None;
         self.single_ratio = None;
         self.resume = None;
+        self.find_reveal = None;
         self.visible_range = None;
         self.offset = (0, 0);
         self.cancel_drag();
+        self.completed.clear();
         self.marks.clear();
         self.text_layout = None;
         self.selection = None;
@@ -236,20 +239,39 @@ impl Canvas {
         self.offset = (0, 0);
     }
 
-    pub fn position(&self) -> ViewPosition {
-        ViewPosition {
+    pub fn position(&self) -> Location {
+        Location {
             anchor: self
                 .reading
                 .as_ref()
                 .map(|r| r.layout.position)
-                .or(self.resume),
+                .or(self.resume)
+                .unwrap_or_else(|| Position::at(self.page)),
             pan: self.offset,
+            zoom: self.zoom,
         }
     }
 
-    pub fn restore_position(&mut self, position: ViewPosition) {
-        self.resume = position.anchor;
+    pub fn restore_position(&mut self, position: Location) {
+        self.cancel_drag();
+        self.find_reveal = None;
+        self.zoom = position.zoom;
+        if let Some(reading) = &mut self.reading {
+            reading.layout.restore(position.anchor);
+        } else {
+            self.resume = Some(position.anchor);
+        }
         self.offset = position.pan;
+    }
+
+    pub fn zoom_factor(&self, area: (i32, i32)) -> f64 {
+        let ratio = self
+            .reading
+            .as_ref()
+            .map(|r| r.layout.aspect_ratio(r.layout.position.page))
+            .or(self.single_ratio)
+            .unwrap_or(210.0 / 297.0);
+        self.zoom.factor(area, ratio)
     }
 
     pub fn prepare(&mut self, hwnd: HWND, page: u32, count: u32, reading: bool) -> u32 {
@@ -311,6 +333,7 @@ impl Canvas {
     }
 
     pub fn jump(&mut self, page: u32) {
+        self.find_reveal = None;
         if let Some(r) = &mut self.reading {
             r.layout.jump(page);
         }
@@ -372,7 +395,8 @@ impl Canvas {
     }
 
     pub fn next_render(&mut self, page: u32, area: (i32, i32)) -> Option<(u32, Option<u64>)> {
-        let quality = (area, self.zoom.to_bits());
+        let quality = (area, self.zoom);
+        let lead_limit = view_pixel_limit(self.zoom_factor(area));
         let Some(r) = &mut self.reading else {
             return (self.single_quality != Some(quality)).then_some((page, None));
         };
@@ -380,7 +404,6 @@ impl Canvas {
         r.frames.retain(|index, _| wanted.contains(index));
         const FIT_CACHE_PIXELS: u64 = 12 * 1024 * 1024;
         const PREVIEW_PIXELS: u64 = 1024 * 1024;
-        let lead_limit = view_pixel_limit(self.zoom);
         let cache_limit = FIT_CACHE_PIXELS + lead_limit - FIT_PIXELS;
         let visible = r.layout.visible();
         let on_screen = |index| visible.iter().any(|p| p.page == index);
@@ -515,7 +538,7 @@ impl Canvas {
         false
     }
 
-    pub fn set_tool(&mut self, tool: Option<MarkStyle>) {
+    pub fn set_tool(&mut self, tool: Option<Tool<MarkStyle>>) {
         if self.tool != tool {
             self.cancel_drag();
             self.tool = tool;
@@ -535,6 +558,9 @@ impl Canvas {
     }
 
     pub fn set_marks(&mut self, marks: &[Mark], page: u32) {
+        if matches!(self.drag, Some(Drag::Erase(_))) {
+            self.cancel_drag();
+        }
         self.page = page;
         self.marks.clear();
         self.marks.extend_from_slice(marks);
@@ -628,7 +654,7 @@ impl Canvas {
         }
     }
 
-    pub fn take_new_mark(&mut self) -> Option<Mark> {
+    pub(super) fn take_edit(&mut self) -> Option<Edit> {
         self.completed.pop_front()
     }
 
@@ -656,7 +682,7 @@ impl Canvas {
         let ratio = self
             .single_ratio
             .unwrap_or_else(|| f64::from(image.width) / f64::from(image.height));
-        let (width, height) = fitted_page_size((w, h), ratio, self.zoom);
+        let (width, height) = fitted_page_size((w, h), ratio, self.zoom.factor((w, h), ratio));
         let max_x = ((width - w + 1) / 2).max(0);
         let max_y = ((height - h + 1) / 2).max(0);
         self.offset.0 = self.offset.0.clamp(-max_x, max_x);
@@ -669,6 +695,19 @@ impl Canvas {
         }
     }
 
+    fn erase_target(&self, hwnd: HWND, page: PageArea, point: (i32, i32)) -> Option<usize> {
+        if !page.contains(point) {
+            return None;
+        }
+        let tolerance = dips(hwnd, 3) as f32;
+        mark_at(
+            &self.marks,
+            self.page,
+            page.normalized(point),
+            (tolerance / page.w as f32, tolerance / page.h as f32),
+        )
+    }
+
     fn start_drag(&mut self, hwnd: HWND, point: (i32, i32)) -> bool {
         if self.selection.is_some() {
             self.clear_text_selection(hwnd);
@@ -679,6 +718,8 @@ impl Canvas {
             Some(self.start_reading_drag(reading, point))
         } else if self.draw_signature && page.contains(point) {
             Some(Drag::Signature(page.normalized(point)))
+        } else if self.tool == Some(Tool::Erase) {
+            self.erase_target(hwnd, page, point).map(Drag::Erase)
         } else if self.tool.is_some() && page.contains(point) {
             let origin = page.normalized(point);
             let glyph = self
@@ -686,7 +727,8 @@ impl Canvas {
                 .as_ref()
                 .and_then(|text| text.hit(origin.0, origin.1));
             Some(Drag::Highlight { origin, glyph })
-        } else if self.tool.is_none() && self.bitmap.is_some() && self.zoom > 1.0 {
+        } else if self.tool.is_none() && self.bitmap.is_some() && self.zoom_factor(area(hwnd)) > 1.0
+        {
             Some(Drag::Pan(point))
         } else {
             None
@@ -804,7 +846,9 @@ impl Canvas {
         let Some(Drag::Highlight { origin, glyph }) = self.drag else {
             return;
         };
-        let Some(style) = self.tool else { return };
+        let Some(Tool::Draw(style)) = self.tool else {
+            return;
+        };
         let page = self.layout(hwnd);
         if page.w <= 0 || page.h <= 0 {
             return;
@@ -846,6 +890,15 @@ impl Canvas {
     }
 
     fn finish_drag(&mut self, hwnd: HWND, point: (i32, i32)) -> bool {
+        if let Some(Drag::Erase(index)) = self.drag {
+            self.drag = None;
+            let page = self.layout(hwnd);
+            if self.erase_target(hwnd, page, point) == Some(index) {
+                self.completed.push_back(Edit::Erase(index));
+                return true;
+            }
+            return false;
+        }
         self.update_preview(hwnd, point);
         if let Some(Drag::Text(mut drag)) = self.drag.take() {
             // The first selection on a page can finish before text is ready.
@@ -865,13 +918,15 @@ impl Canvas {
         if self.preview.is_empty() {
             return false;
         }
+        let Some(Tool::Draw(style)) = self.tool else {
+            return false;
+        };
         let mark = Mark {
             page: self.page,
-            style: self.tool.expect("active markup drag"),
+            style,
             runs: std::mem::take(&mut self.preview),
         };
-        self.marks.push(mark.clone());
-        self.completed.push_back(mark);
+        self.completed.push_back(Edit::Add(mark));
         true
     }
 }
@@ -922,10 +977,12 @@ fn paint_highlights(dc: HDC, clip: RECT, page: PageArea, index: u32, state: &Can
         .iter()
         .filter(|m| m.page == index)
         .map(|m| (m.style, m.runs.as_slice()));
-    let preview = state
-        .tool
-        .filter(|_| state.reading.is_none())
-        .map(|s| (s, state.preview.as_slice()));
+    let preview = match state.tool {
+        Some(Tool::Draw(style)) if state.reading.is_none() => {
+            Some((style, state.preview.as_slice()))
+        }
+        _ => None,
+    };
     let selection = state
         .selection
         .as_ref()
@@ -1259,7 +1316,7 @@ pub unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                     v.update_preview(hwnd, point);
                     None
                 }
-                None => None,
+                Some(Drag::Erase(_)) | None => None,
             });
             if let Some((x, y)) = previous {
                 let (dx, dy) = (point.0 - x, point.1 - y);
@@ -1337,9 +1394,9 @@ mod tests {
     fn high_zoom_gives_the_reading_position_more_pixels_than_its_prefetch() {
         let area = (600, 440);
         let mut layout = Layout::new(3, Position::at(1));
-        layout.configure(area, 18, 18, 4.0);
+        layout.configure(area, 18, 18, Zoom::Scale(4.0));
         let mut view = Canvas {
-            zoom: 4.0,
+            zoom: Zoom::Scale(4.0),
             reading: Some(Reading {
                 layout,
                 frames: BTreeMap::new(),
@@ -1350,7 +1407,7 @@ mod tests {
         view.reading.as_mut().unwrap().frames.insert(
             1,
             CachedPage {
-                quality: (area, view.zoom.to_bits()),
+                quality: (area, view.zoom),
                 limited_to: None,
                 image: Ok(Bitmap {
                     width: 1,
@@ -1360,12 +1417,12 @@ mod tests {
             },
         );
         assert_eq!(view.next_render(1, area), Some((2, Some(1024 * 1024))));
-        view.zoom = 1.0;
+        view.zoom = Zoom::default();
         view.reading
             .as_mut()
             .unwrap()
             .layout
-            .configure(area, 18, 18, 1.0);
+            .configure(area, 18, 18, Zoom::Scale(1.0));
         assert_eq!(view.next_render(1, area), Some((1, Some(8 * 1024 * 1024))));
     }
 
@@ -1389,7 +1446,7 @@ mod tests {
         };
         assert!(!hwnd.is_null());
         let mut layout = Layout::new(2, Position::at(1));
-        layout.configure((600, 440), 18, 18, 1.0);
+        layout.configure((600, 440), 18, 18, Zoom::Scale(1.0));
         layout.measured(1, 300.0 / 220.0);
         let page = layout.visible().into_iter().find(|p| p.page == 1).unwrap();
         let mut state = Canvas {
@@ -1398,7 +1455,7 @@ mod tests {
                 frames: BTreeMap::from([(
                     1,
                     CachedPage {
-                        quality: ((600, 440), 1.0_f64.to_bits()),
+                        quality: ((600, 440), Zoom::default()),
                         limited_to: None,
                         image: Ok(Bitmap {
                             width: 1,
@@ -1441,12 +1498,12 @@ mod tests {
     #[test]
     fn continuous_paint_shows_both_page_surfaces_and_their_gutter() {
         let mut layout = Layout::new(2, Position::at(0));
-        layout.configure((64, 80), 8, 8, 1.0);
+        layout.configure((64, 80), 8, 8, Zoom::Scale(1.0));
         layout.measured(0, 0.8);
         layout.measured(1, 0.8);
         layout.scroll(0.0, 40.0);
         let surface = |bgra: [u8; 4]| CachedPage {
-            quality: ((64, 80), 1.0f64.to_bits()),
+            quality: ((64, 80), Zoom::default()),
             limited_to: None,
             image: Ok(Bitmap {
                 width: 1,
@@ -1557,10 +1614,10 @@ mod tests {
                     })],
                 },
             ],
-            tool: Some(MarkStyle {
+            tool: Some(Tool::Draw(MarkStyle {
                 kind: MarkKind::Underline,
                 color: MarkColor::Blue,
-            }),
+            })),
             preview: vec![TextRun::horizontal(bounds)],
             ..Default::default()
         };

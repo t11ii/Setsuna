@@ -21,7 +21,7 @@ use windows_sys::Win32::{
 
 use crate::{
     highlight::UnitRect,
-    raster_size::{FIT_PIXELS, bounded_bitmap_size, fitted_page_size, view_pixel_limit},
+    raster_size::{FIT_PIXELS, Zoom, bounded_bitmap_size, fitted_page_size, view_pixel_limit},
 };
 
 type ErrorBuffer = [c_char; 512];
@@ -202,7 +202,7 @@ impl Document {
     }
 
     pub fn render_fit(&self, index: u32, area: (i32, i32), zoom: f64) -> Result<Bitmap, String> {
-        self.render_page(index, area, zoom, Some(FIT_PIXELS))
+        self.render_page(index, area, Zoom::Scale(zoom), Some(FIT_PIXELS))
             .map(|frame| frame.bitmap)
     }
 
@@ -210,11 +210,12 @@ impl Document {
         &self,
         index: u32,
         area: (i32, i32),
-        zoom: f64,
+        zoom: Zoom,
         cache_pixels: Option<u64>,
     ) -> Result<Frame, String> {
         let ratio = self.page_ratio(index)?;
         let page = index as c_int;
+        let zoom = zoom.factor(area, ratio);
         let (width, height) = fitted_page_size(area, ratio, zoom);
         let requested = (width as u32, height as u32);
         let limit = view_pixel_limit(zoom);
@@ -379,6 +380,16 @@ mod tests {
         std::fs::write(&path, &pdf).unwrap();
         let document = Document::open_file(&path).unwrap();
         assert_eq!(document.page_count(), 2);
+        for width in [640, 1120] {
+            let frame = document
+                .render_page(1, (width, 480), Zoom::Width, None)
+                .unwrap();
+            assert_eq!(frame.bitmap.width, width as u32);
+            assert_eq!(
+                frame.bitmap.height,
+                (f64::from(width) / frame.ratio).round() as u32
+            );
+        }
         for zoom in [1.0, 0.5] {
             let image = document.render_fit(0, (721, 850), zoom).unwrap();
             let (w, h) = (image.width as usize, image.height as usize);
@@ -402,7 +413,7 @@ mod tests {
         let zoom = 4.0;
         let limit = view_pixel_limit(zoom);
         let detailed = document
-            .render_page(1, (900, 1000), zoom, Some(limit))
+            .render_page(1, (900, 1000), Zoom::Scale(zoom), Some(limit))
             .unwrap();
         assert!((detailed.ratio - 595.28 / 841.89).abs() < 0.001);
         assert!(detailed.limited_to.is_none());

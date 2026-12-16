@@ -599,6 +599,7 @@ impl App {
                 .map(|h| (h.page, h.boxes[0]))
         });
         if let Some((page, bounds)) = hit {
+            let from = VIEW.with_borrow(canvas::Canvas::position);
             let on_screen = VIEW.with_borrow(|v| {
                 v.visible_range.map_or(self.page == page, |(start, end)| {
                     (start..=end).contains(&page)
@@ -613,6 +614,8 @@ impl App {
             });
             canvas::redraw(self.ui.canvas);
             self.render();
+            self.navigation
+                .jumped(from, VIEW.with_borrow(canvas::Canvas::position));
         }
     }
 }

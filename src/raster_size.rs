@@ -3,6 +3,37 @@ const ZOOM_EDGE: u32 = 16_384;
 pub const FIT_PIXELS: u64 = 8 * 1024 * 1024;
 const ZOOM_PIXELS: u64 = 32 * 1024 * 1024;
 
+/// Width is a persistent view mode. Resolve it separately for each page, using
+/// the same dimensions for layout, hit testing and background rasterization.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Zoom {
+    Scale(f64),
+    #[cfg_attr(not(windows), allow(dead_code))]
+    Width,
+}
+
+impl Default for Zoom {
+    fn default() -> Self {
+        Self::Scale(1.0)
+    }
+}
+
+impl Zoom {
+    pub fn factor(self, area: (i32, i32), ratio: f64) -> f64 {
+        match self {
+            Self::Scale(factor) => factor,
+            Self::Width => {
+                let height = f64::from(area.1.max(1));
+                // Leave room for the gutter and neighboring pages in Win32
+                // coordinates, even for an extreme or malformed crop box.
+                (f64::from(area.0) / (height * ratio))
+                    .min(f64::from(i32::MAX / 4) / height)
+                    .max(1.0)
+            }
+        }
+    }
+}
+
 pub fn view_pixel_limit(zoom: f64) -> u64 {
     if zoom > 1.0 { ZOOM_PIXELS } else { FIT_PIXELS }
 }
@@ -50,6 +81,15 @@ mod tests {
             bounded_bitmap_size((width as u32, height as u32), FIT_PIXELS),
             (707, 1000)
         );
+    }
+
+    #[test]
+    fn fit_width_keeps_extreme_page_coordinates_in_range() {
+        let area = (1280, 900);
+        let ratio = 1e-20;
+        let zoom = Zoom::Width.factor(area, ratio);
+        let (_, height) = fitted_page_size(area, ratio, zoom);
+        assert!(height > area.1 && height <= i32::MAX / 4);
     }
 
     #[test]

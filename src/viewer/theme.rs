@@ -42,11 +42,11 @@ const DARK: Palette = Palette {
     edge: rgb(0x424750),
     field: rgb(0x2b2f36),
     hover: rgb(0x343a44),
-    selected: rgb(0x30445f),
+    selected: rgb(0x30443f),
     text: rgb(0xdce0e6),
     muted: rgb(0xb0b7c2),
     disabled: rgb(0x7f8793),
-    accent: rgb(0x91b7ed),
+    accent: rgb(0x9cdbcd),
 };
 
 fn system_palette() -> Palette {
@@ -258,7 +258,7 @@ fn paint_control(hwnd: HWND, dc: HDC, hot: bool) {
         let id = GetDlgCtrlID(hwnd) as usize;
         let combo = matches!(id, COLOR | SIGN_POSITION);
         let enabled = IsWindowEnabled(hwnd) != 0;
-        let selected = matches!(id, HIGHLIGHT | UNDERLINE)
+        let selected = matches!(id, HIGHLIGHT | UNDERLINE | ERASER | FIT_WIDTH | EDIT_DOCK)
             && SendMessageW(hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED as isize;
         let pressed = if combo {
             SendMessageW(hwnd, CB_GETDROPPEDSTATE, 0, 0) != 0
@@ -268,7 +268,7 @@ fn paint_control(hwnd: HWND, dc: HDC, hot: bool) {
         let bg = if enabled && pressed {
             rgb(0x414854)
         } else if selected && hot {
-            rgb(0x394e69)
+            rgb(0x394e48)
         } else if selected {
             p.selected
         } else if enabled && hot {

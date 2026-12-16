@@ -20,12 +20,10 @@ pub(super) enum SessionRestore {
 #[derive(Default)]
 struct DocumentState {
     source: Option<crate::winpdf::SigningSource>,
-    page: u32,
-    zoom: f64,
-    position: canvas::ViewPosition,
-    marks: Vec<Mark>,
-    saved_marks: Vec<Mark>,
-    tool: Option<MarkKind>,
+    position: Location,
+    navigation: Navigation,
+    edits: Edits,
+    tool: Option<Tool>,
     color: MarkColor,
     signing: Option<signing::Session>,
     known_signed: bool,
@@ -39,9 +37,7 @@ impl Tab {
     }
 
     pub(super) fn dirty(&self) -> bool {
-        self.state
-            .as_ref()
-            .is_some_and(|s| s.marks != s.saved_marks)
+        self.state.as_ref().is_some_and(|s| s.edits.dirty())
     }
 }
 
@@ -401,8 +397,7 @@ impl App {
         let index = self.add_tab(
             path,
             Some(DocumentState {
-                page,
-                zoom: 1.0,
+                position: Location::at(page),
                 known_signed: true,
                 ..Default::default()
             }),
@@ -465,8 +460,7 @@ impl App {
             let result = self.add_tab(
                 PathBuf::from(tab.path),
                 Some(DocumentState {
-                    page: tab.page.min(u32::MAX - 1),
-                    zoom: 1.0,
+                    position: Location::at(tab.page.min(u32::MAX - 1)),
                     ..Default::default()
                 }),
             );
@@ -522,7 +516,9 @@ impl App {
                     page: if self.active_tab == Some(index) {
                         self.page
                     } else {
-                        tab.state.as_ref().map_or(0, |state| state.page)
+                        tab.state
+                            .as_ref()
+                            .map_or(0, |state| state.position.anchor.page)
                     },
                 })
                 .collect(),
@@ -534,11 +530,9 @@ impl App {
         if let Some(index) = self.active_tab.take() {
             self.tabs[index].state = Some(DocumentState {
                 source: self.resume_source.take(),
-                page: self.page,
-                zoom: self.zoom,
                 position: VIEW.with_borrow(|v| v.position()),
-                marks: std::mem::take(&mut self.marks),
-                saved_marks: std::mem::take(&mut self.saved_marks),
+                navigation: std::mem::take(&mut self.navigation),
+                edits: std::mem::take(&mut self.edits),
                 tool: self.tool.take(),
                 color: self.color,
                 signing: self.signing.take(),
@@ -579,7 +573,7 @@ impl App {
         };
         let tab = &self.tabs[index];
         let dirty = if index == active {
-            self.marks != self.saved_marks
+            self.edits.dirty()
         } else {
             tab.dirty()
         };
@@ -600,7 +594,8 @@ impl App {
             }
             DestroyWindow(tab.close_button);
         }
-        self.tabs.remove(index);
+        let removed = self.tabs.remove(index);
+        self.original_removed(removed.close_button);
         if index != active {
             let current = active - usize::from(index < active);
             self.active_tab = Some(current);
@@ -616,6 +611,7 @@ impl App {
     }
 
     fn activate_tab(&mut self, index: Option<usize>) -> Result<(), String> {
+        self.dismiss_copy();
         self.close_find();
         self.stop_motion();
         self.jump_input(false);
@@ -632,20 +628,18 @@ impl App {
         self.active_tab = index;
         let state = index
             .and_then(|i| self.tabs[i].state.take())
-            .unwrap_or_else(|| DocumentState {
-                zoom: 1.0,
-                ..Default::default()
-            });
+            .unwrap_or_default();
         self.path = index.map(|i| self.tabs[i].path.clone()).unwrap_or_default();
-        self.page = state.page;
-        self.zoom = state.zoom;
+        self.page = state.position.anchor.page;
+        self.zoom = state.position.zoom;
+        self.navigation = state.navigation;
         self.tool = state.tool;
+        self.ui.set_dock_editing(self.tool.is_some())?;
         self.color = state.color;
         self.known_signed = state.known_signed;
         self.resume_source = state.source;
         self.signing = state.signing;
-        self.marks = state.marks;
-        self.saved_marks = state.saved_marks;
+        self.edits = state.edits;
         self.restore_signing_controls()?;
         let show = if index.is_some() { SW_SHOW } else { SW_HIDE };
         unsafe {

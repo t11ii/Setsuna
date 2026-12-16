@@ -10,6 +10,8 @@ mod continuous;
 mod highlight;
 #[cfg(all(test, mupdf_backend))]
 mod highlight_roundtrip;
+#[cfg(any(windows, test))]
+mod history;
 #[cfg(all(target_os = "macos", mupdf_backend))]
 mod macos_bridge;
 #[cfg(all(target_os = "macos", mupdf_backend))]

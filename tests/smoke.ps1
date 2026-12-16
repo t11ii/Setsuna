@@ -189,7 +189,7 @@ public static class SumiSmoke {
     [DllImport("user32.dll")]
     static extern int MapWindowPoints(IntPtr from, IntPtr to, ref Rect rect, uint count);
 
-    public static void CheckResize(IntPtr window, int clientWidth, bool signing) {
+    public static void CheckResize(IntPtr window, int clientWidth, bool signing, bool editing) {
         var previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
         try {
             Rect outer, client, iconBefore;
@@ -204,11 +204,34 @@ public static class SumiSmoke {
                 throw new Win32Exception(Marshal.GetLastWin32Error());
             if (!GetClientRect(window, out client) || client.Right != width)
                 throw new InvalidOperationException("Did not reach the requested client width.");
-            int[] icons = signing ? new[] {101,102,103,104,105,106,107,108,109,114,115,128,129,130,131,132,160}
-                                  : new[] {101,102,103,104,105,106,107,108,109,114,115,160};
+            bool dock = GetDlgItem(window, 117) != IntPtr.Zero;
+            bool hasRedo = GetDlgItem(window, 118) != IntPtr.Zero;
+            bool compact = dock && clientWidth < (hasRedo ? 608 : 524);
+            if (IsWindowVisible(GetDlgItem(window, 117)) != compact)
+                throw new InvalidOperationException("Unexpected edit button visibility at width " + clientWidth);
+            var icons = new System.Collections.Generic.List<int> {107};
+            bool navigation = !compact || !editing;
+            bool markup = !compact || editing;
+            foreach (int id in new[] {101,102,103,104,105,106,120,160}) {
+                if (!hasRedo && id == 120) continue;
+                if (IsWindowVisible(GetDlgItem(window, id)) != navigation)
+                    throw new InvalidOperationException("Unexpected navigation visibility for " + id);
+                if (navigation) icons.Add(id);
+            }
+            foreach (int id in new[] {108,109,114,115,118,119}) {
+                if (!hasRedo && id >= 118) continue;
+                if (IsWindowVisible(GetDlgItem(window, id)) != markup)
+                    throw new InvalidOperationException("Unexpected markup visibility for " + id);
+                if (markup) icons.Add(id);
+            }
+            if (compact) icons.Add(117);
+            if (signing) icons.AddRange(new[] {128,129,130,131,132});
             var occupied = new System.Collections.Generic.List<Rect>();
-            // Include the page number, color combo and signature-position combo in overlap checks.
-            foreach (int id in signing ? new[] {111,116,127} : new[] {111,116}) {
+            foreach (int id in new[] {111,116,127}) {
+                bool expected = id == 111 ? navigation : id == 116 ? markup : signing;
+                if (IsWindowVisible(GetDlgItem(window, id)) != expected)
+                    throw new InvalidOperationException("Unexpected field visibility for " + id);
+                if (!expected) continue;
                 Rect field;
                 if (!GetWindowRect(GetDlgItem(window, id), out field)) throw new Win32Exception();
                 MapWindowPoints(IntPtr.Zero, window, ref field, 2);
@@ -307,7 +330,7 @@ function Wait-Page([Diagnostics.Process]$Viewer, [string]$Filename, [string]$Exp
     throw "Timed out waiting for '$Expected' in '$Filename'. Window class '$class', title '$title', page '$page', status '$status'."
 }
 
-function Wait-HighlightState([Diagnostics.Process]$Viewer, [IntPtr]$Window, [string]$ModeText, [bool]$Dirty) {
+function Wait-HighlightState([Diagnostics.Process]$Viewer, [IntPtr]$Window, [string]$ModeText, [bool]$Dirty, [bool]$CanUndo = $Dirty) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
         if ($Viewer.HasExited) { throw "Setsuna exited while checking highlight state." }
@@ -315,10 +338,25 @@ function Wait-HighlightState([Diagnostics.Process]$Viewer, [IntPtr]$Window, [str
         $status = [SumiSmoke]::ReadText([SumiSmoke]::GetDlgItem($Window, 112))
         $save = [SumiSmoke]::IsWindowEnabled([SumiSmoke]::GetDlgItem($Window, 109))
         $undo = [SumiSmoke]::IsWindowEnabled([SumiSmoke]::GetDlgItem($Window, 114))
-        if ($status.Contains($ModeText) -and $title.Contains('*') -eq $Dirty -and $save -eq $Dirty -and $undo -eq $Dirty) { return }
+        if ($status.Contains($ModeText) -and $title.Contains('*') -eq $Dirty -and $save -eq $Dirty -and $undo -eq $CanUndo) { return }
         Start-Sleep -Milliseconds 50
     } while ($timer.Elapsed.TotalSeconds -lt 15)
     throw "Expected '$ModeText', dirty $Dirty. Status '$status', title '$title', Save $save, Undo $undo."
+}
+
+function Wait-SavedCopy([IntPtr]$Window, [string]$FileName, [bool]$Signed) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $label = [SumiSmoke]::GetDlgItem($Window, 154)
+        $original = [SumiSmoke]::GetDlgItem($Window, 152)
+        if ([SumiSmoke]::IsWindowVisible($label) -and [SumiSmoke]::ReadText($label).Contains($FileName) -and
+            [SumiSmoke]::IsWindowVisible([SumiSmoke]::GetDlgItem($Window, 150)) -and
+            [SumiSmoke]::IsWindowVisible([SumiSmoke]::GetDlgItem($Window, 151)) -and
+            [SumiSmoke]::IsWindowVisible($original) -eq $Signed -and
+            (!$Signed -or [SumiSmoke]::IsWindowEnabled($original))) { return }
+        Start-Sleep -Milliseconds 25
+    } while ($timer.Elapsed.TotalSeconds -lt 8)
+    throw "Missing saved-file actions for $FileName."
 }
 
 function Wait-Dialog([int]$ViewerId, [string]$Title) {
@@ -348,8 +386,18 @@ function Wait-SignatureState([IntPtr]$Window, [string]$StatusText, [bool]$CanSav
 }
 
 function Test-ToolbarResize([IntPtr]$Window, [bool]$Signing) {
-    foreach ($width in @(900,690,689,524,523,440,700,480,900)) {
-        [SumiSmoke]::CheckResize($Window, $width, $Signing)
+    foreach ($width in @(900,690,689,608,607,524,523,440,700,480,900)) {
+        [SumiSmoke]::CheckResize($Window, $width, $Signing, $false)
+        if ($width -eq 440 -and !$Signing -and [SumiSmoke]::GetDlgItem($Window, 117) -ne [IntPtr]::Zero) {
+            foreach ($editing in @($true, $false)) {
+                [SumiSmoke]::Click($Window, 117)
+                $timer = [Diagnostics.Stopwatch]::StartNew()
+                while ([SumiSmoke]::IsWindowVisible([SumiSmoke]::GetDlgItem($Window, 108)) -ne $editing -and $timer.Elapsed.TotalSeconds -lt 5) {
+                    Start-Sleep -Milliseconds 20
+                }
+                [SumiSmoke]::CheckResize($Window, $width, $false, $editing)
+            }
+        }
     }
 }
 
@@ -471,6 +519,19 @@ try {
     Wait-HighlightState $viewer $window 'Drag to highlight an area' $true
     [SumiSmoke]::Click($window, 114)
     Wait-HighlightState $viewer $window 'Drag to highlight an area' $false
+    if ([SumiSmoke]::GetDlgItem($window, 118) -ne [IntPtr]::Zero) {
+        [ReadingProbe]::EditShortcut($window, 0x59, $false, $true) # Ctrl+Y
+        [ReadingProbe]::ViewShortcut($window, 0x45, 0, '2 / 2', 'Eraser')
+        [SumiSmoke]::DragOnPage($window, 300, 200, 0.45, 0.45, 0.45, 0.45)
+        Wait-HighlightState $viewer $window 'Eraser' $false $true
+        [ReadingProbe]::EditShortcut($window, 0x5A, $false, $true) # Ctrl+Z
+        [ReadingProbe]::EditShortcut($window, 0x5A, $true, $false) # Ctrl+Shift+Z
+        [ReadingProbe]::EditShortcut($window, 0x5A, $false, $true)
+        [SumiSmoke]::Click($window, 108)
+        Wait-HighlightState $viewer $window 'Drag to highlight an area' $true
+        [SumiSmoke]::Click($window, 114)
+        Wait-HighlightState $viewer $window 'Drag to highlight an area' $false
+    }
     [SumiSmoke]::Click($window, 115)
     Wait-HighlightState $viewer $window 'Underline (Yellow)' $false
     [SumiSmoke]::Pick($window, 116, 3)
@@ -550,6 +611,18 @@ try {
     }
     [SumiSmoke]::Click($window, 114)
     Wait-HighlightState $viewer $window '100% of fit size' $false
+    if ([SumiSmoke]::GetDlgItem($window, 118) -ne [IntPtr]::Zero) {
+        [SumiSmoke]::Click($window, 118)
+        Wait-HighlightState $viewer $window '100% of fit size' $true
+        [SumiSmoke]::Click($window, 109)
+        $annotated = Join-Path $dir '契約 & notes.pdf'
+        [SumiSmoke]::SetFileName((Wait-Dialog $viewer.Id 'Save an annotated copy'), $annotated)
+        Wait-SavedCopy $window '契約 & notes.pdf' $false
+        if (!(Test-Path -LiteralPath $annotated) -or [SumiSmoke]::ReadText($window).Contains('*')) {
+            throw 'The annotated copy was not saved cleanly.'
+        }
+        [SumiSmoke]::Click($window, 153)
+    }
     # Close the tab to the left of the active tab, then close the last tab by its own button.
     foreach ($name in @('signed once.pdf', 'two pages.pdf')) {
         $before = [ReadingProbe]::TabCount($window)
@@ -594,7 +667,7 @@ try {
     Wait-SignatureState $window 'The signature will be invisible' $true $false
     [SumiSmoke]::Click($window, 130)
     Wait-HighlightState $viewer $window '100% of fit size' $false
-    foreach ($id in @(108, 115)) {
+    foreach ($id in @(108, 115, 118, 119)) {
         if ([SumiSmoke]::IsWindowEnabled([SumiSmoke]::GetDlgItem($window, $id))) {
             throw 'Annotation tools were enabled after identifying an existing signature.'
         }

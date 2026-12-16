@@ -35,6 +35,13 @@ public static class ReadingProbe {
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window, uint command);
     [DllImport("user32.dll")] static extern bool IsWindow(IntPtr window);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll")] static extern bool OpenClipboard(IntPtr window);
+    [DllImport("user32.dll")] static extern bool CloseClipboard();
+    [DllImport("user32.dll")] static extern IntPtr GetClipboardOwner();
+    [DllImport("user32.dll")] static extern IntPtr GetClipboardData(uint format);
+    [DllImport("shell32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    static extern uint DragQueryFileW(IntPtr drop, uint index, StringBuilder name, uint length);
     [DllImport("user32.dll")] static extern IntPtr GetSystemMenu(IntPtr window, bool revert);
     [DllImport("user32.dll")] static extern uint GetMenuState(IntPtr menu, uint item, uint flags);
     [DllImport("user32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
@@ -101,8 +108,9 @@ public static class ReadingProbe {
             keys[0x11] = (byte)((modifiers & 2) != 0 ? 0x80 : 0); // VK_CONTROL
             keys[0x12] = (byte)((modifiers & 4) != 0 ? 0x80 : 0); // VK_MENU
             if (!SetKeyboardState(keys)) throw new Win32Exception(Marshal.GetLastWin32Error());
-            Post(window, 0x0100, (uint)key, new IntPtr(1)); // WM_KEYDOWN into the ordinary shortcut handler
-            Post(window, 0x0101, (uint)key, new IntPtr(unchecked((int)0xC0000001))); // WM_KEYUP
+            bool alt = (modifiers & 4) != 0;
+            Post(window, alt ? 0x0104u : 0x0100u, (uint)key, new IntPtr(alt ? 0x20000001 : 1));
+            Post(window, alt ? 0x0105u : 0x0101u, (uint)key, new IntPtr(unchecked((int)(alt ? 0xE0000001u : 0xC0000001u))));
             var elapsed = Stopwatch.StartNew();
             while (elapsed.ElapsedMilliseconds < 5000) {
                 if (observed()) return;
@@ -115,6 +123,30 @@ public static class ReadingProbe {
         }
     }
 
+    public static void ViewShortcut(IntPtr window, int key, int modifiers, string page, string status) {
+        Shortcut(window, key, modifiers, () => ReadControlText(window, 111) == page &&
+            ReadControlText(window, 112).Contains(status), "show " + page + " with " + status);
+    }
+    public static void EditShortcut(IntPtr window, int key, bool shift, bool canSave) {
+        Shortcut(window, key, shift ? 3 : 2, () => IsWindowEnabled(GetDlgItem(window, 109)) == canSave,
+            "change the annotation state");
+    }
+    public static string CopiedFile(IntPtr window) {
+        var timer = Stopwatch.StartNew();
+        while (timer.ElapsedMilliseconds < 5000) {
+            if (GetClipboardOwner() == window && OpenClipboard(IntPtr.Zero)) {
+                try {
+                    var data = GetClipboardData(15); // CF_HDROP
+                    if (data != IntPtr.Zero && DragQueryFileW(data, uint.MaxValue, null, 0) == 1) {
+                        var name = new StringBuilder(32768);
+                        if (DragQueryFileW(data, 0, name, (uint)name.Capacity) > 0) return name.ToString();
+                    }
+                } finally { CloseClipboard(); }
+            }
+            Thread.Sleep(25);
+        }
+        throw new InvalidOperationException("Expected one file on the viewer's clipboard.");
+    }
     public static void TabShortcut(IntPtr window, int key, bool shift, int expectedIndex, int expectedCount) {
         var tabs = GetDlgItem(window, 133);
         Shortcut(window, key, shift ? 3 : 2,

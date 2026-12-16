@@ -2,6 +2,7 @@ mod canvas;
 mod dialog;
 mod find;
 mod save;
+mod share;
 mod shortcuts;
 mod signing;
 mod tabs;
@@ -9,8 +10,10 @@ mod theme;
 mod toolbar;
 mod worker;
 
-use crate::highlight::{Mark, MarkColor, MarkKind, MarkStyle};
+use crate::highlight::{MarkColor, MarkKind, MarkStyle};
+use crate::history::{Edits, Location, Navigation};
 use crate::preferences;
+use crate::raster_size::Zoom;
 use crate::textselect::TextLayout;
 use canvas::VIEW;
 use std::{
@@ -50,6 +53,10 @@ const PAGE_INPUT: usize = 113;
 const UNDO: usize = 114;
 const UNDERLINE: usize = 115;
 const COLOR: usize = 116;
+const EDIT_DOCK: usize = 117;
+const REDO: usize = 118;
+const ERASER: usize = 119;
+const FIT_WIDTH: usize = 120;
 const FIRST: usize = 121;
 const LAST: usize = 122;
 const LAYOUT: usize = 123;
@@ -72,6 +79,8 @@ const LOAD_SELECTION_TEXT: usize = 139;
 const SELECTION_CHANGED: usize = 140;
 const CLEAR_SELECTION: usize = 141;
 const SHOW_SHORTCUTS: usize = 144;
+const BACK: usize = 145;
+const FORWARD: usize = 146;
 const RESTORE_TABS: usize = 0x1fd0;
 const FORGET_CERTIFICATE: usize = 0x1fe0;
 const RENDER_TIMER: usize = 1;
@@ -330,13 +339,18 @@ struct Controls {
     smaller: HWND,
     larger: HWND,
     fit: HWND,
+    fit_width: HWND,
+    edit_dock: HWND,
     highlighter: HWND,
     underline: HWND,
+    eraser: HWND,
     color: HWND,
     undo: HWND,
+    redo: HWND,
     save: HWND,
     sign: HWND,
     signing: Option<signing::Bar>,
+    share: Option<share::Bar>,
     status: HWND,
     font: HFONT,
     headline: HFONT,
@@ -399,13 +413,18 @@ impl Controls {
             smaller: toolbar.button(SMALLER, toolbar::ZOOM_OUT)?,
             larger: toolbar.button(LARGER, toolbar::ZOOM_IN)?,
             fit: toolbar.button(FIT, toolbar::FIT_PAGE)?,
+            fit_width: toolbar.button(FIT_WIDTH, toolbar::PAGE_WIDTH)?,
+            edit_dock: toolbar.hidden_button(EDIT_DOCK, toolbar::EDIT_TOOLS)?,
             highlighter: toolbar.button(HIGHLIGHT, toolbar::MARKER)?,
             underline: toolbar.button(UNDERLINE, toolbar::UNDERLINE_TEXT)?,
+            eraser: toolbar.button(ERASER, toolbar::ERASE_MARK)?,
             color: Self::color_picker(hwnd)?,
             undo: toolbar.button(UNDO, toolbar::UNDO_MARK)?,
+            redo: toolbar.button(REDO, toolbar::REDO_MARK)?,
             save: toolbar.button(SAVE_MARKS, toolbar::SAVE_ANNOTATIONS)?,
             sign: toolbar.button(SIGN, toolbar::SIGN_PDF)?,
             signing: None,
+            share: None,
             canvas: child(hwnd, CANVAS, "", CANVAS_ID, 0)?,
             status: child(
                 hwnd,
@@ -485,6 +504,9 @@ impl Controls {
         if let Some(bar) = self.signing {
             bar.font(self.font);
         }
+        if let Some(bar) = self.share {
+            bar.font(self.font);
+        }
         VIEW.with_borrow_mut(|v| {
             v.font = self.font;
             v.headline = self.headline;
@@ -508,6 +530,24 @@ impl Controls {
         }
     }
 
+    fn set_dock_editing(&self, editing: bool) -> Result<(), String> {
+        if editing != Self::dock_editing(self.edit_dock) {
+            self.toolbar.edit_mode(self.edit_dock, editing)?;
+            if Self::shown(self.edit_dock) {
+                Self::layout(unsafe { GetParent(self.edit_dock) });
+            }
+        }
+        Ok(())
+    }
+
+    fn dock_editing(button: HWND) -> bool {
+        unsafe { SendMessageW(button, BM_GETCHECK, 0, 0) != 0 }
+    }
+
+    fn shown(control: HWND) -> bool {
+        unsafe { GetWindowLongW(control, GWL_STYLE) as u32 & WS_VISIBLE != 0 }
+    }
+
     fn layout(hwnd: HWND) {
         let control = |id| unsafe { GetDlgItem(hwnd, id as i32) };
         if control(STATUS).is_null() {
@@ -529,17 +569,31 @@ impl Controls {
         let page_width = 80;
         let next_x = page_x + page_width + gap;
         let zoom_x = next_x + button + margin;
-        let find_x = zoom_x + 3 * step;
+        let find_x = zoom_x + 4 * step;
 
-        let color_x = 2 * step;
+        let color_x = 3 * step;
         let color_width = 64;
         let undo_x = color_x + color_width + gap;
-        let save_x = undo_x + step;
+        let save_x = undo_x + 2 * step;
         let right_group_width = save_x + button + group_gap + button + margin;
-        let wrap = bounds.right < s(find_x + button + group_gap + right_group_width);
-        let has_tabs = unsafe { GetWindowLongW(control(TABS), GWL_STYLE) } as u32 & WS_VISIBLE != 0;
+        let compact = bounds.right < s(find_x + button + group_gap + right_group_width);
+        let dock = control(EDIT_DOCK);
+        let editing = Self::dock_editing(dock);
+        let navigation = !compact || !editing;
+        let markup = !compact || editing;
+        let page_input = navigation && Self::shown(control(PAGE_INPUT));
+        let focus = unsafe { GetFocus() };
+        let mut restore_focus = false;
+        let mut show = |child, visible: bool| {
+            if Self::shown(child) != visible {
+                restore_focus |= child == focus && !visible;
+                unsafe { ShowWindow(child, if visible { SW_SHOWNA } else { SW_HIDE }) };
+            }
+        };
+        show(dock, compact);
+        let has_tabs = Self::shown(control(TABS));
         let tab_height = if has_tabs { 33 } else { 0 };
-        let toolbar_bottom = tab_height + if wrap { 2 * row_height } else { row_height };
+        let toolbar_bottom = tab_height + row_height;
         let mut positions = Vec::with_capacity(23);
         let mut place = |w, x, y, width, height| positions.push((w, x, y, width, height));
         if has_tabs {
@@ -560,10 +614,13 @@ impl Controls {
             (SMALLER, zoom_x, button),
             (LARGER, zoom_x + step, button),
             (FIT, zoom_x + 2 * step, button),
+            (FIT_WIDTH, zoom_x + 3 * step, button),
             (find::OPEN_FIND, find_x, button),
         ] {
+            show(control(id), navigation && (id != PAGE || !page_input));
             place(control(id), s(x), row_y, s(width), s(button));
         }
+        show(control(PAGE_INPUT), page_input);
         place(
             control(PAGE_INPUT),
             s(page_x),
@@ -571,31 +628,27 @@ impl Controls {
             s(page_width),
             s(26),
         );
-        let markup_left = if wrap {
+        let markup_left = if compact {
             s(margin)
         } else {
             bounds.right - s(right_group_width)
         };
-        let markup_top = tab_height + if wrap { row_height } else { 0 };
-        let markup_y = s(markup_top + button_inset);
         for (id, x) in [
             (HIGHLIGHT, 0),
             (UNDERLINE, step),
+            (ERASER, 2 * step),
             (UNDO, undo_x),
+            (REDO, undo_x + step),
             (SAVE_MARKS, save_x),
         ] {
-            place(
-                control(id),
-                markup_left + s(x),
-                markup_y,
-                s(button),
-                s(button),
-            );
+            show(control(id), markup);
+            place(control(id), markup_left + s(x), row_y, s(button), s(button));
         }
+        show(control(COLOR), markup);
         place(
             control(COLOR),
             markup_left + s(color_x),
-            s(markup_top + 3),
+            s(tab_height + 3),
             s(color_width),
             s(140),
         );
@@ -606,6 +659,23 @@ impl Controls {
             s(button),
             s(button),
         );
+        if compact {
+            place(
+                dock,
+                bounds.right - s(margin + step + button),
+                row_y,
+                s(button),
+                s(button),
+            );
+        }
+        if restore_focus {
+            let target = if compact && unsafe { IsWindowEnabled(dock) != 0 } {
+                dock
+            } else {
+                control(CANVAS_ID)
+            };
+            unsafe { SetFocus(target) };
+        }
         let mut top = toolbar_bottom;
         let position = control(SIGN_POSITION);
         if !position.is_null()
@@ -631,13 +701,20 @@ impl Controls {
             top += row_height;
         }
         top += find::Bar::layout(hwnd, top, &mut place);
-        place(
-            control(CANVAS_ID),
-            0,
-            s(top),
-            bounds.right,
-            (bounds.bottom - s(top + 30)).max(1),
-        );
+        let canvas = control(CANVAS_ID);
+        let mut canvas_rect = RECT::default();
+        unsafe {
+            GetWindowRect(canvas, &mut canvas_rect);
+            MapWindowPoints(null_mut(), hwnd, (&raw mut canvas_rect).cast(), 2);
+        }
+        let height = (bounds.bottom - s(top + 30)).max(1);
+        let canvas_moved = canvas_rect.left != 0
+            || canvas_rect.top != s(top)
+            || canvas_rect.right != bounds.right
+            || canvas_rect.bottom != s(top) + height;
+        if canvas_moved {
+            place(canvas, 0, s(top), bounds.right, height);
+        }
         place(
             control(STATUS),
             s(12),
@@ -645,8 +722,8 @@ impl Controls {
             (bounds.right - s(24)).max(1),
             s(28),
         );
-        // Move the rows together. Copied pixels can otherwise belong to a button's
-        // former neighbour when a resize moves the toolbar between one and two rows.
+        share::Bar::layout(hwnd, &mut place);
+        // Move controls together so resized buttons never inherit a neighbour's pixels.
         unsafe {
             let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS;
             let mut batch = BeginDeferWindowPos(positions.len() as i32);
@@ -672,7 +749,9 @@ impl Controls {
                 RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
             );
         }
-        canvas::redraw(control(CANVAS_ID));
+        if canvas_moved {
+            canvas::redraw(canvas);
+        }
     }
 }
 impl Drop for Controls {
@@ -709,6 +788,12 @@ fn client_animations() -> bool {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Tool<T = MarkKind> {
+    Draw(T),
+    Erase,
+}
+
 struct App {
     find: find::State,
     tabs: Vec<tabs::Tab>,
@@ -725,15 +810,16 @@ struct App {
     revision: u64,
     ticket: u64,
     page: u32,
-    zoom: f64,
+    zoom: Zoom,
+    navigation: Navigation,
     writing: bool,
+    saved_copy: Option<share::SavedCopy>,
     wheel_delta: i32,
     wheel_motion: Option<WheelMotion>,
-    requested: Option<(u64, u32, (i32, i32), u64)>,
+    requested: Option<(u64, u32, (i32, i32), Zoom)>,
     first_frame_pending: bool,
-    marks: Vec<Mark>,
-    saved_marks: Vec<Mark>,
-    tool: Option<MarkKind>,
+    edits: Edits,
+    tool: Option<Tool>,
     color: MarkColor,
     text_ready: bool,
     has_text: bool,
@@ -767,14 +853,15 @@ impl App {
             revision: 0,
             ticket: 0,
             page: 0,
-            zoom: 1.0,
+            zoom: Zoom::default(),
+            navigation: Navigation::default(),
             writing: false,
+            saved_copy: None,
             wheel_delta: 0,
             wheel_motion: None,
             requested: None,
             first_frame_pending: false,
-            marks: Vec::new(),
-            saved_marks: Vec::new(),
+            edits: Edits::default(),
             tool: None,
             color: MarkColor::default(),
             text_ready: false,
@@ -790,7 +877,8 @@ impl App {
     }
     fn controls(&self) {
         let editing = self.signing.is_none() && !self.writing;
-        let annotate = editing && !self.known_signed;
+        let annotate = editing && !self.known_signed && self.page_count() > 0;
+        let zoom = self.zoom_factor();
         VIEW.with_borrow_mut(|v| {
             v.enable_text_selection(self.ui.canvas, editing && self.page_count() > 0)
         });
@@ -801,24 +889,22 @@ impl App {
             (self.ui.prev, self.page > 0),
             (self.ui.next, self.page + 1 < self.page_count()),
             (self.ui.fit, self.page_count() > 0),
-            (
-                self.ui.smaller,
-                self.page_count() > 0 && self.zoom > MIN_ZOOM,
-            ),
-            (
-                self.ui.larger,
-                self.page_count() > 0 && self.zoom < MAX_ZOOM,
-            ),
+            (self.ui.fit_width, self.page_count() > 0),
+            (self.ui.smaller, self.page_count() > 0 && zoom > MIN_ZOOM),
+            (self.ui.larger, self.page_count() > 0 && zoom < MAX_ZOOM),
             (self.ui.sign, self.page_count() > 0 && editing),
+            (self.ui.edit_dock, self.page_count() > 0 && editing),
             (self.ui.find_button, self.page_count() > 0),
-            (self.ui.highlighter, self.page_count() > 0 && annotate),
-            (self.ui.underline, self.page_count() > 0 && annotate),
-            (self.ui.color, self.page_count() > 0 && annotate),
-            (self.ui.undo, !self.marks.is_empty() && editing),
+            (self.ui.highlighter, annotate),
+            (self.ui.underline, annotate),
             (
-                self.ui.save,
-                (!self.marks.is_empty() || !self.saved_marks.is_empty()) && annotate,
+                self.ui.eraser,
+                annotate && (!self.edits.marks().is_empty() || self.tool == Some(Tool::Erase)),
             ),
+            (self.ui.color, annotate),
+            (self.ui.undo, self.edits.can_undo() && editing),
+            (self.ui.redo, self.edits.can_redo() && annotate),
+            (self.ui.save, self.edits.can_save() && annotate),
         ] {
             unsafe {
                 EnableWindow(c, i32::from(enabled));
@@ -831,22 +917,26 @@ impl App {
             format!("{} / {}", self.page + 1, self.page_count())
         };
         set_text(self.ui.page, &text);
-        for (button, kind) in [
-            (self.ui.highlighter, MarkKind::Highlight),
-            (self.ui.underline, MarkKind::Underline),
+        for (button, checked) in [
+            (
+                self.ui.highlighter,
+                self.tool == Some(Tool::Draw(MarkKind::Highlight)),
+            ),
+            (
+                self.ui.underline,
+                self.tool == Some(Tool::Draw(MarkKind::Underline)),
+            ),
+            (self.ui.eraser, self.tool == Some(Tool::Erase)),
+            (self.ui.fit_width, self.zoom == Zoom::Width),
         ] {
             unsafe {
-                SendMessageW(button, BM_SETCHECK, usize::from(self.tool == Some(kind)), 0);
+                SendMessageW(button, BM_SETCHECK, usize::from(checked), 0);
             }
         }
     }
     fn title(&self) {
         let name = self.path.file_name().unwrap_or_default().to_string_lossy();
-        let star = if self.marks == self.saved_marks {
-            ""
-        } else {
-            " *"
-        };
+        let star = if self.edits.dirty() { " *" } else { "" };
         if let Some(index) = self.active_tab {
             tabs::update_label(self.ui.tab_bar, index, &format!("{name}{star}"));
             set_text(self.hwnd, &format!("{APP_TITLE}  —  {name}{star}"));
@@ -856,7 +946,7 @@ impl App {
     }
     fn discard_all_ok(&self) -> bool {
         if !self.tabs.iter().any(tabs::Tab::dirty) {
-            return self.marks == self.saved_marks || self.confirm_discard(&self.path);
+            return !self.edits.dirty() || self.confirm_discard(&self.path);
         }
         unsafe {
             MessageBoxW(
@@ -891,7 +981,9 @@ impl App {
             message
         } else if let Some(signing) = &self.signing {
             signing.instructions(self.page)
-        } else if let Some(kind) = self.tool {
+        } else if self.tool == Some(Tool::Erase) {
+            "Eraser  ·  Click a highlight or underline added here  ·  Esc to finish".into()
+        } else if let Some(Tool::Draw(kind)) = self.tool {
             let name = match kind {
                 MarkKind::Highlight => "Highlight",
                 MarkKind::Underline => "Underline",
@@ -927,15 +1019,18 @@ impl App {
                     "Esc to clear selection"
                 }
             });
-            format!(
-                "{pages}  ·  {:.0}% of fit size  ·  {help}",
-                self.zoom * 100.0
-            )
+            match self.zoom {
+                Zoom::Width => format!("{pages}  ·  Fit width  ·  {help}"),
+                Zoom::Scale(zoom) => {
+                    format!("{pages}  ·  {:.0}% of fit size  ·  {help}", zoom * 100.0)
+                }
+            }
         };
         set_text(self.ui.status, &text);
     }
-    fn update_marks(&self) {
-        VIEW.with_borrow_mut(|v| v.set_marks(&self.marks, self.page));
+    fn update_marks(&mut self) {
+        self.dismiss_copy();
+        VIEW.with_borrow_mut(|v| v.set_marks(self.edits.marks(), self.page));
         canvas::redraw(self.ui.canvas);
         self.title();
         self.controls();
@@ -947,13 +1042,15 @@ impl App {
         }
     }
     fn sync_canvas_tool(&self) {
-        let tool = self
-            .tool
-            .filter(|_| self.text_ready && !self.writing)
-            .map(|kind| MarkStyle {
+        let tool = match self.tool {
+            _ if self.writing || self.known_signed || self.signing.is_some() => None,
+            Some(Tool::Erase) => Some(Tool::Erase),
+            Some(Tool::Draw(kind)) if self.text_ready => Some(Tool::Draw(MarkStyle {
                 kind,
                 color: self.color,
-            });
+            })),
+            _ => None,
+        };
         VIEW.with_borrow_mut(|v| v.set_tool(tool));
     }
     fn request_text(&mut self) -> Result<(), String> {
@@ -964,8 +1061,9 @@ impl App {
             v.set_text_layout(None);
         });
         self.status();
-        if self.tool.is_none() {
+        if !matches!(self.tool, Some(Tool::Draw(_))) {
             self.release_text();
+            self.sync_canvas_tool();
             return Ok(());
         }
         self.load_text(self.page, worker::TextPurpose::Markup)
@@ -1020,6 +1118,16 @@ impl App {
         self.render();
         notice(self.hwnd, error, true);
     }
+    fn reading_dock(&mut self) -> Result<(), String> {
+        self.ui.set_dock_editing(false)?;
+        if self.tool.take().is_some() {
+            self.request_text()?;
+            self.controls();
+            self.render();
+        }
+        Ok(())
+    }
+
     fn jump_input(&self, show: bool) {
         unsafe {
             if show && self.page_count() > 0 {
@@ -1045,7 +1153,7 @@ impl App {
         match String::from_utf16_lossy(&text[..n as usize]).parse::<u32>() {
             Ok(page) if (1..=self.page_count()).contains(&page) => {
                 self.jump_input(false);
-                self.page_to(page - 1);
+                self.jump_to(page - 1);
                 unsafe {
                     SetFocus(self.hwnd);
                 }
@@ -1070,7 +1178,7 @@ impl App {
         VIEW.with_borrow_mut(|v| {
             v.reset(false, text);
             v.zoom = self.zoom;
-            v.set_marks(&self.marks, self.page);
+            v.set_marks(self.edits.marks(), self.page);
         });
         canvas::redraw(self.ui.canvas);
     }
@@ -1111,7 +1219,7 @@ impl App {
         else {
             return;
         };
-        self.requested = Some((self.revision, page, area, self.zoom.to_bits()));
+        self.requested = Some((self.revision, page, area, self.zoom));
         self.ticket += 1;
         self.send(Job::Render {
             revision: self.revision,
@@ -1121,6 +1229,41 @@ impl App {
             zoom: self.zoom,
             cache_pixels,
         });
+    }
+
+    fn jump_to(&mut self, page: u32) {
+        let from = VIEW.with_borrow(canvas::Canvas::position);
+        self.page_to(page);
+        self.navigation
+            .jumped(from, VIEW.with_borrow(canvas::Canvas::position));
+    }
+
+    fn navigate(&mut self, back: bool) {
+        if self.page_count() == 0 {
+            return;
+        }
+        let current = VIEW.with_borrow(canvas::Canvas::position);
+        let target = if back {
+            self.navigation.back(current)
+        } else {
+            self.navigation.forward(current)
+        };
+        let Some(target) = target else { return };
+        self.zoom = target.zoom;
+        // In single-page mode, page_to resets the bitmap and reloads the pen's
+        // text layout. Continuous mode can retain its visible-page cache.
+        if self.tool.is_some() || self.signing.is_some() {
+            self.page_to(target.anchor.page);
+        }
+        self.page = target.anchor.page;
+        VIEW.with_borrow_mut(|v| {
+            v.clear_text_selection(self.ui.canvas);
+            v.restore_position(target);
+        });
+        self.render();
+        self.controls();
+        self.status();
+        canvas::redraw(self.ui.canvas);
     }
 
     fn page_to(&mut self, page: u32) {
@@ -1156,19 +1299,29 @@ impl App {
         self.controls();
         self.render();
     }
+    fn zoom_factor(&self) -> f64 {
+        match self.zoom {
+            Zoom::Scale(zoom) => zoom,
+            Zoom::Width => VIEW.with_borrow(|v| v.zoom_factor(canvas::area(self.ui.canvas))),
+        }
+    }
+
     fn scale(&mut self, zoom: f64) {
+        self.set_zoom(Zoom::Scale(zoom.clamp(MIN_ZOOM, MAX_ZOOM)));
+    }
+
+    fn set_zoom(&mut self, zoom: Zoom) {
         self.stop_motion();
         if self.page_count() == 0 {
             return;
         }
-        let zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
         if self.zoom == zoom {
             return;
         }
         self.zoom = zoom;
         VIEW.with_borrow_mut(|v| {
             v.zoom = zoom;
-            if zoom <= 1.0 {
+            if zoom == Zoom::Width || matches!(zoom, Zoom::Scale(value) if value <= 1.0) {
                 v.center();
             }
         });
@@ -1180,10 +1333,7 @@ impl App {
     fn save_copy(&mut self, signed: bool) -> Result<(), String> {
         if self.writing
             || (signed && !self.can_sign_here())
-            || (!signed
-                && (self.known_signed
-                    || self.signing.is_some()
-                    || (self.marks.is_empty() && self.saved_marks.is_empty())))
+            || (!signed && (self.known_signed || self.signing.is_some() || !self.edits.can_save()))
         {
             return Ok(());
         }
@@ -1213,7 +1363,7 @@ impl App {
             return Ok(());
         };
         let review_page = signed.then_some(self.page);
-        let marks = self.marks.clone();
+        let marks = self.edits.marks().to_vec();
         let events = self.events.clone();
         let hwnd = self.hwnd as usize;
         if self.text_ready {
@@ -1235,6 +1385,7 @@ impl App {
             })
             .map_err(|e| e.to_string())?;
         self.writing = true;
+        self.dismiss_copy();
         self.sync_canvas_tool();
         self.sync_signature();
         set_text(
@@ -1310,6 +1461,7 @@ impl App {
                         canvas::redraw(self.ui.canvas);
                         if first_frame {
                             self.first_frame_pending = false;
+                            self.signed_copy_ready();
                             // Present the first page before queuing the next render.
                             unsafe { UpdateWindow(self.ui.canvas) };
                         }
@@ -1321,7 +1473,8 @@ impl App {
                     });
                     if page == self.page || visible {
                         self.status();
-                        if self.signing.is_some() {
+                        if self.signing.is_some() || (page == self.page && self.zoom == Zoom::Width)
+                        {
                             self.controls();
                         }
                     }
@@ -1332,7 +1485,10 @@ impl App {
                 page,
                 purpose: worker::TextPurpose::Markup,
                 result,
-            } if revision == self.revision && page == self.page && self.tool.is_some() => {
+            } if revision == self.revision
+                && page == self.page
+                && matches!(self.tool, Some(Tool::Draw(_))) =>
+            {
                 match result {
                     Ok(layout) => {
                         self.text_ready = true;
@@ -1371,9 +1527,10 @@ impl App {
                 self.writing = false;
                 match result {
                     Ok(path) => {
-                        self.saved_marks.clone_from(&self.marks);
+                        self.edits.saved();
                         self.title();
                         if let Some(page) = review_page {
+                            let original = self.active_tab.map(|i| self.tabs[i].close_button);
                             self.end_signing();
                             if let Err(error) = self.open_signed_copy(&path, page) {
                                 let message = format!(
@@ -1382,13 +1539,14 @@ impl App {
                                 );
                                 set_text(self.ui.status, &format!("Saved  ·  {}", path.display()));
                                 notice(self.hwnd, &message, true);
+                            } else {
+                                self.show_saved_copy(self.path.clone(), original);
                             }
                         } else {
                             self.sync_canvas_tool();
                             self.controls();
-                            let message = format!("Saved the annotated PDF.\n{}", path.display());
-                            set_text(self.ui.status, &format!("Saved  ·  {}", path.display()));
-                            notice(self.hwnd, &message, false);
+                            self.status();
+                            self.show_saved_copy(path, None);
                         }
                     }
                     Err(e) => {
@@ -1408,6 +1566,9 @@ impl App {
             self.stop_motion();
         }
         match id {
+            share::COPY | share::FOLDER | share::CLOSE_ORIGINAL | share::DISMISS => {
+                self.copy_action(id)?
+            }
             find::PREVIOUS | find::NEXT if self.find.open => self.step_find(id == find::PREVIOUS),
             find::OPEN_FIND | find::PREVIOUS | find::NEXT => self.open_find()?,
             find::EDIT => self.update_find(),
@@ -1466,13 +1627,27 @@ impl App {
                 VIEW.with_borrow_mut(|v| v.clear_text_selection(self.ui.canvas));
                 self.status();
             }
-            PREV => self.page_to(self.page.saturating_sub(1)),
-            NEXT => self.page_to(self.page + 1),
-            FIRST => self.page_to(0),
-            LAST => self.page_to(self.page_count().saturating_sub(1)),
-            SMALLER => self.scale(self.zoom / ZOOM_STEP),
-            LARGER => self.scale(self.zoom * ZOOM_STEP),
+            PREV => self.jump_to(self.page.saturating_sub(1)),
+            NEXT => self.jump_to(self.page + 1),
+            FIRST => self.jump_to(0),
+            LAST => self.jump_to(self.page_count().saturating_sub(1)),
+            BACK | FORWARD => self.navigate(id == BACK),
+            SMALLER => self.scale(self.zoom_factor() / ZOOM_STEP),
+            LARGER if self.zoom_factor() < MAX_ZOOM => self.scale(self.zoom_factor() * ZOOM_STEP),
             FIT => self.scale(1.0),
+            FIT_WIDTH => self.set_zoom(Zoom::Width),
+            EDIT_DOCK
+                if Controls::shown(self.ui.edit_dock)
+                    && !self.writing
+                    && self.signing.is_none()
+                    && self.page_count() > 0 =>
+            {
+                if Controls::dock_editing(self.ui.edit_dock) {
+                    self.reading_dock()?;
+                } else {
+                    self.ui.set_dock_editing(true)?;
+                }
+            }
             SIGN => self.begin_signing()?,
             SIGN_POSITION if !self.writing => self.choose_position(),
             SIGN_CERTIFICATE if !self.writing => self.choose_certificate(false)?,
@@ -1481,31 +1656,42 @@ impl App {
             SIGN_SAVE => self.save_copy(true)?,
             SIGN_CANCEL if !self.writing => self.end_signing(),
             SAVE_MARKS => self.save_copy(false)?,
-            HIGHLIGHT | UNDERLINE
+            HIGHLIGHT | UNDERLINE | ERASER
                 if !self.writing
                     && !self.known_signed
                     && self.signing.is_none()
                     && self.page_count() > 0 =>
             {
-                let kind = if id == HIGHLIGHT {
-                    MarkKind::Highlight
-                } else {
-                    MarkKind::Underline
+                let selected = match id {
+                    HIGHLIGHT => Tool::Draw(MarkKind::Highlight),
+                    UNDERLINE => Tool::Draw(MarkKind::Underline),
+                    _ if self.edits.marks().is_empty() && self.tool != Some(Tool::Erase) => {
+                        return Ok(());
+                    }
+                    _ => Tool::Erase,
                 };
-                let style = MarkStyle {
-                    kind,
-                    color: self.color,
-                };
-                if VIEW.with_borrow(canvas::Canvas::has_selection) {
+                if let Tool::Draw(kind) = selected
+                    && VIEW.with_borrow(canvas::Canvas::has_selection)
+                {
+                    let style = MarkStyle {
+                        kind,
+                        color: self.color,
+                    };
                     if let Some(mark) = VIEW.with_borrow_mut(|v| v.take_selection(style)) {
-                        self.marks.push(mark);
+                        self.edits.add(mark);
                         self.update_marks();
                     }
                     return Ok(());
                 }
                 let previous = self.tool;
-                self.tool = (previous != Some(kind)).then_some(kind);
-                if previous.is_some() && self.tool.is_some() {
+                let tool = (previous != Some(selected)).then_some(selected);
+                self.ui
+                    .set_dock_editing(tool.is_some() || Controls::shown(self.ui.edit_dock))?;
+                self.tool = tool;
+                if matches!(
+                    (previous, self.tool),
+                    (Some(Tool::Draw(_)), Some(Tool::Draw(_)))
+                ) {
                     self.sync_canvas_tool();
                     self.status();
                 } else if let Err(e) = self.request_text() {
@@ -1523,14 +1709,30 @@ impl App {
                     self.status();
                 }
             }
-            UNDO if !self.writing && self.signing.is_none() => {
-                if let Some(mark) = self.marks.pop() {
-                    self.page_to(mark.page);
+            UNDO | REDO
+                if !self.writing
+                    && self.signing.is_none()
+                    && (id == UNDO || !self.known_signed) =>
+            {
+                let page = if id == UNDO {
+                    self.edits.undo()
+                } else {
+                    self.edits.redo()
+                };
+                if let Some(page) = page {
+                    if self.page != page {
+                        self.page_to(page);
+                    }
                     self.update_marks();
                 }
             }
-            PAGE => self.jump_input(true),
-            END_JUMP => self.jump_input(false),
+            PAGE => {
+                if Controls::shown(self.ui.edit_dock) && Controls::dock_editing(self.ui.edit_dock) {
+                    self.reading_dock()?;
+                }
+                self.jump_input(true);
+            }
+            END_JUMP if unsafe { GetFocus() } != self.ui.page_input => self.jump_input(false),
             LAYOUT | DPI => {
                 if id == DPI {
                     self.ui.fonts(self.hwnd);
@@ -1592,9 +1794,10 @@ impl App {
         let delta = ((w >> 16) as i16) as i32;
         let ctrl = w & 8 != 0;
         if ctrl {
-            if !horizontal {
+            if !horizontal && (delta < 0 || self.zoom_factor() < MAX_ZOOM) {
                 self.scale(
-                    self.zoom * ZOOM_STEP.powf((f64::from(delta) / 120.0).clamp(-16.0, 16.0)),
+                    self.zoom_factor()
+                        * ZOOM_STEP.powf((f64::from(delta) / 120.0).clamp(-16.0, 16.0)),
                 );
             }
             return;
@@ -1644,7 +1847,7 @@ impl App {
             }
             return;
         }
-        if self.zoom > 1.0 {
+        if self.zoom_factor() > 1.0 {
             let distance = delta * dips(self.hwnd, 60) / 120;
             let (dx, dy) = if horizontal {
                 (-distance, 0)
@@ -1671,7 +1874,11 @@ impl App {
         let ctrl = unsafe { GetKeyState(VK_CONTROL as i32) } < 0;
         let alt = unsafe { GetKeyState(VK_MENU as i32) } < 0;
         if alt {
-            return None;
+            return match (ctrl, key as u16) {
+                (false, VK_LEFT) => Some(BACK),
+                (false, VK_RIGHT) => Some(FORWARD),
+                _ => None,
+            };
         }
         match (ctrl, key as u16) {
             (true, 0x46) => Some(find::OPEN_FIND),
@@ -1695,17 +1902,29 @@ impl App {
             } else {
                 SIGN
             }),
+            (true, 0x5A) if unsafe { GetKeyState(VK_SHIFT as i32) } < 0 => Some(REDO),
+            (true, 0x59) => Some(REDO),
             (true, 0x5A) => Some(UNDO),
+            (false, 0x45) => Some(ERASER),
             (false, 0x48) => Some(HIGHLIGHT),
             (false, 0x55) => Some(UNDERLINE),
             (false, VK_ESCAPE) if self.signing.is_some() => Some(SIGN_CANCEL),
+            (false, VK_ESCAPE) if self.saved_copy.is_some() => Some(share::DISMISS),
+            (false, VK_ESCAPE)
+                if Controls::shown(self.ui.edit_dock)
+                    && Controls::dock_editing(self.ui.edit_dock) =>
+            {
+                Some(EDIT_DOCK)
+            }
             (false, VK_ESCAPE) => self.tool.map(|kind| match kind {
-                MarkKind::Highlight => HIGHLIGHT,
-                MarkKind::Underline => UNDERLINE,
+                Tool::Draw(MarkKind::Highlight) => HIGHLIGHT,
+                Tool::Draw(MarkKind::Underline) => UNDERLINE,
+                Tool::Erase => ERASER,
             }),
             (true, VK_ADD | VK_OEM_PLUS) => Some(LARGER),
             (true, VK_SUBTRACT | VK_OEM_MINUS) => Some(SMALLER),
             (true, 0x30 | VK_NUMPAD0) => Some(FIT),
+            (true, 0x31 | VK_NUMPAD1) => Some(FIT_WIDTH),
             (false, VK_PRIOR | VK_LEFT) => Some(PREV),
             (false, VK_NEXT | VK_RIGHT) => Some(NEXT),
             (false, VK_HOME) => Some(FIRST),
@@ -1716,8 +1935,14 @@ impl App {
     fn process(&mut self) {
         let mut msg = MSG::default();
         loop {
-            while let Some(mark) = VIEW.with_borrow_mut(|v| v.take_new_mark()) {
-                self.marks.push(mark);
+            while let Some(edit) = VIEW.with_borrow_mut(canvas::Canvas::take_edit) {
+                if self.writing || self.known_signed || self.signing.is_some() {
+                    continue;
+                }
+                match edit {
+                    canvas::Edit::Add(mark) => self.edits.add(mark),
+                    canvas::Edit::Erase(index) => self.edits.erase(index),
+                }
                 self.update_marks();
             }
             if let Some((page, area)) = VIEW.with_borrow_mut(|v| v.take_signature())
@@ -1754,7 +1979,20 @@ impl App {
                 .find
                 .as_ref()
                 .is_some_and(|bar| msg.hwnd == bar.edit);
+            if matches!(msg.message, WM_KEYDOWN | WM_SYSKEYDOWN)
+                && matches!(msg.wParam as u16, VK_LEFT | VK_RIGHT)
+                && let Some(id @ (BACK | FORWARD)) = self.shortcut(msg.wParam)
+            {
+                action(self.hwnd, id);
+                continue;
+            }
             if msg.message == WM_KEYDOWN {
+                if msg.hwnd == self.ui.edit_dock && msg.wParam == VK_RETURN as usize {
+                    if msg.lParam & (1 << 30) == 0 {
+                        action(self.hwnd, EDIT_DOCK);
+                    }
+                    continue;
+                }
                 if in_find && self.find.open && msg.wParam == VK_RETURN as usize {
                     self.step_find(unsafe { GetKeyState(VK_SHIFT as i32) } < 0);
                     continue;
@@ -1837,6 +2075,9 @@ impl App {
                 }
                 WM_TIMER if msg.hwnd == self.hwnd && msg.wParam == SCROLL_TIMER => {
                     self.motion_tick()
+                }
+                WM_TIMER if msg.hwnd == self.hwnd && msg.wParam == share::TIMER => {
+                    self.copy_timeout()
                 }
                 DROPPED if msg.hwnd == self.hwnd => {
                     let drop = msg.wParam as HDROP;

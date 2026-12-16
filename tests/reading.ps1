@@ -107,6 +107,20 @@ function Test-ReadingTabs([Diagnostics.Process]$Viewer, [IntPtr]$Window, [string
         if ($restored -ne $savedStripe) { throw 'Switching tabs lost the sub-page scroll position.' }
     }
 
+    # A jump records the actual departure point, including a fractional scroll.
+    if ([SumiSmoke]::GetDlgItem($Window, 120) -ne [IntPtr]::Zero) {
+        [ReadingProbe]::Command($Window, 122)
+        [void](Wait-Page $Viewer $name '240 / 240' ([Diagnostics.Stopwatch]::StartNew()) '125%')
+        [ReadingProbe]::ViewShortcut($Window, 0x31, 2, '240 / 240', 'Fit width')
+        [ReadingProbe]::ViewShortcut($Window, 0x25, 4, '1 / 240', '125%')
+        if ($capture -and (Wait-Viewport $Window 'B{4,}\.+O{4,}') -ne $savedStripe) {
+            throw 'Alt+Left lost the sub-page scroll position.'
+        }
+        [ReadingProbe]::ViewShortcut($Window, 0x27, 4, '240 / 240', 'Fit width')
+        [ReadingProbe]::ViewShortcut($Window, 0x30, 2, '240 / 240', '100% of fit size')
+        [ReadingProbe]::ViewShortcut($Window, 0x25, 4, '1 / 240', '125%')
+    }
+
     # Visit and settle on 44 pages to exercise eviction, then invalidate a burst
     # of queued page requests and verify the final destination independently.
     $colors = 'BOGV'

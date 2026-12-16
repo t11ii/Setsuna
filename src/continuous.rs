@@ -1,9 +1,9 @@
 //! Virtual page layout. The leading page and a fraction of its stride describe
 //! a reading position without summing the heights of preceding pages.
-use crate::raster_size::fitted_page_size;
+use crate::raster_size::{Zoom, fitted_page_size};
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Position {
     pub page: u32,
     fraction: f64,
@@ -35,7 +35,7 @@ pub struct Layout {
     area: (i32, i32),
     margin: i32,
     gap: i32,
-    zoom: f64,
+    zoom: Zoom,
     ratios: BTreeMap<u32, f64>,
     typical: Option<f64>,
 }
@@ -48,7 +48,7 @@ impl Layout {
             area: (1, 1),
             gap: 1,
             margin: 0,
-            zoom: 1.0,
+            zoom: Zoom::default(),
             ratios: position
                 .ratio
                 .into_iter()
@@ -58,7 +58,7 @@ impl Layout {
         }
     }
 
-    pub fn configure(&mut self, area: (i32, i32), margin: i32, gap: i32, zoom: f64) {
+    pub fn configure(&mut self, area: (i32, i32), margin: i32, gap: i32, zoom: Zoom) {
         self.area = area;
         self.margin = margin;
         self.gap = gap.max(1);
@@ -82,7 +82,8 @@ impl Layout {
     }
 
     fn size(&self, page: u32) -> (i32, i32) {
-        fitted_page_size(self.area, self.aspect_ratio(page), self.zoom)
+        let ratio = self.aspect_ratio(page);
+        fitted_page_size(self.area, ratio, self.zoom.factor(self.area, ratio))
     }
 
     fn stride(&self, page: u32) -> f64 {
@@ -91,7 +92,10 @@ impl Layout {
 
     fn clamp(&mut self) {
         self.position.page = self.position.page.min(self.count.saturating_sub(1));
-        let max_x = (f64::from(self.area.0) * (self.zoom - 1.0) / 2.0).max(0.0);
+        let max_x = match self.zoom {
+            Zoom::Scale(zoom) => (f64::from(self.area.0) * (zoom - 1.0) / 2.0).max(0.0),
+            Zoom::Width => 0.0,
+        };
         self.position.horizontal = self.position.horizontal.clamp(-max_x, max_x);
         if self.position.page == self.count.saturating_sub(1) {
             let mut page = self.position.page;
@@ -118,6 +122,15 @@ impl Layout {
         self.position.ratio = self.ratios.get(&self.position.page).copied();
         self.forget_distant_sizes();
         self.clamp();
+    }
+
+    // The next configure() clamps against the restored zoom, not the old one.
+    pub fn restore(&mut self, position: Position) {
+        self.position = position;
+        if let Some(ratio) = position.ratio {
+            self.ratios.insert(position.page, ratio);
+        }
+        self.forget_distant_sizes();
     }
 
     pub fn reveal_offset(&mut self, page: u32, dx: f64, dy: f64) -> bool {
@@ -244,14 +257,50 @@ mod tests {
 
     fn layout(count: u32) -> Layout {
         let mut l = Layout::new(count, Position::at(0));
-        l.configure((600, 800), 18, 14, 1.0);
+        l.configure((600, 800), 18, 14, Zoom::Scale(1.0));
         l
+    }
+
+    #[test]
+    fn fit_width_handles_mixed_pages_and_resizing_without_horizontal_pan() {
+        let mut pages = layout(4);
+        pages.measured(0, 0.5);
+        pages.measured(1, 2.0);
+        pages.configure((720, 600), 18, 18, Zoom::Width);
+        assert_eq!(pages.size(0), (720, 1440));
+        assert_eq!(pages.size(1), (720, 360));
+        assert!(!pages.scroll(250.0, 0.0));
+        pages.scroll(0.0, 1200.0);
+        assert_eq!(
+            pages.visible().iter().map(|p| p.w).collect::<Vec<_>>(),
+            [720, 720]
+        );
+        pages.configure((1000, 600), 18, 18, Zoom::Width);
+        assert_eq!(pages.size(0), (1000, 2000));
+        assert_eq!(pages.size(1), (1000, 500));
+    }
+
+    #[test]
+    fn restoring_after_a_distant_jump_recovers_zoomed_pixels_and_pan() {
+        let mut pages = layout(1000);
+        pages.measured(0, 0.5);
+        pages.jump(10);
+        pages.measured(10, 1.3);
+        pages.configure((800, 600), 18, 18, Zoom::Scale(3.0));
+        pages.scroll(180.0, 512.0);
+        let position = pages.position;
+        let before = pages.visible();
+        pages.jump(900);
+        pages.configure((800, 600), 18, 18, Zoom::Width);
+        pages.restore(position);
+        pages.configure((800, 600), 18, 18, Zoom::Scale(3.0));
+        assert_eq!(pages.visible(), before);
     }
 
     #[test]
     fn revealing_a_hit_on_a_narrower_zoomed_page_uses_its_visible_pan() {
         let mut pages = layout(3);
-        pages.configure((600, 800), 18, 14, 4.0);
+        pages.configure((600, 800), 18, 14, Zoom::Scale(4.0));
         pages.measured(0, 1.0);
         pages.measured(1, 0.25);
         pages.scroll(900.0, 0.0);
@@ -284,7 +333,7 @@ mod tests {
         assert_eq!(l.position.page, 1);
         let saved = l.position;
         let mut reopened = Layout::new(1_000_000, saved);
-        reopened.configure((600, 800), 18, 14, 1.0);
+        reopened.configure((600, 800), 18, 14, Zoom::Scale(1.0));
         reopened.measured(1, 2.0);
         assert_eq!(
             reopened.visible().iter().find(|p| p.page == 1).unwrap().y,
@@ -305,7 +354,7 @@ mod tests {
             l.scroll(0.0, 0.125);
         }
         assert_eq!(l.visible()[0].y, 17);
-        l.configure((600, 800), 18, 14, 2.0);
+        l.configure((600, 800), 18, 14, Zoom::Scale(2.0));
         l.scroll(0.0, 9999.0);
         assert_eq!(l.position.page, 1);
         assert_eq!(l.visible().last().unwrap().y, 18 - 800);

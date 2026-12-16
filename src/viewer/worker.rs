@@ -22,7 +22,7 @@ pub enum Job {
         ticket: u64,
         page: u32,
         area: (i32, i32),
-        zoom: f64,
+        zoom: crate::raster_size::Zoom,
         cache_pixels: Option<u64>,
     },
 }
