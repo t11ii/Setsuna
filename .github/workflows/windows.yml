@@ -53,6 +53,9 @@ jobs:
       - name: Assemble Windows and corresponding source ZIPs
         shell: pwsh
         run: ./scripts/packageWindows.ps1 -Executable ./target/x86_64-pc-windows-msvc/release/Setsuna.exe
+      - name: Check both ZIPs in Windows Explorer
+        shell: pwsh
+        run: ./tests/windowsZip.ps1
       - name: Check the executable in the Windows ZIP
         shell: pwsh
         env:

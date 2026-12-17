@@ -64,11 +64,13 @@ try {
                 }
         }
 
-        foreach ($package in @(@('SetsunaWindowsX64.zip', $binary), @('SetsunaSource.zip', $source))) {
-            $zip = Join-Path $out $package[0]
-            tar.exe -a -cf $zip -C $package[1] .
-            if ($LASTEXITCODE) { throw "Could not write $zip." }
-        }
+        # Explorer can show an empty ZIP if tar stores the root as "./".
+        # ZipFile writes paths relative to each directory and includes dotfiles.
+        $windowsZip = Join-Path $stage.FullName 'SetsunaWindowsX64.zip'
+        $sourceZip = Join-Path $stage.FullName 'SetsunaSource.zip'
+        [IO.Compression.ZipFile]::CreateFromDirectory($binary, $windowsZip)
+        [IO.Compression.ZipFile]::CreateFromDirectory($source, $sourceZip)
+        Move-Item -LiteralPath $windowsZip, $sourceZip -Destination $out -Force
     } finally {
         Remove-Item -LiteralPath $stage.FullName -Recurse -Force
     }
