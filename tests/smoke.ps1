@@ -188,6 +188,24 @@ public static class SumiSmoke {
     static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int height, uint flags);
     [DllImport("user32.dll")]
     static extern int MapWindowPoints(IntPtr from, IntPtr to, ref Rect rect, uint count);
+    [StructLayout(LayoutKind.Sequential)] struct ClientPoint { public int X, Y; }
+    [DllImport("user32.dll")]
+    static extern IntPtr ChildWindowFromPointEx(IntPtr parent, ClientPoint point, uint flags);
+
+    public static bool QuickSignReady(IntPtr window) {
+        var button = GetDlgItem(window, 147);
+        var canvas = GetDlgItem(window, 110);
+        if (!IsWindowVisible(button) || !IsWindowEnabled(button)) return false;
+        Rect action, page;
+        if (!GetWindowRect(button, out action) || !GetWindowRect(canvas, out page) ||
+            action.Left < page.Left || action.Right > page.Right || action.Top < page.Top ||
+            action.Bottom > page.Bottom || action.Right <= action.Left || action.Bottom <= action.Top)
+            return false;
+        // A visible sibling covered by the canvas would still accept BM_CLICK.
+        MapWindowPoints(IntPtr.Zero, window, ref action, 2);
+        var center = new ClientPoint { X = (action.Left + action.Right) / 2, Y = (action.Top + action.Bottom) / 2 };
+        return ChildWindowFromPointEx(window, center, 1) == button; // CWP_SKIPINVISIBLE
+    }
 
     public static void CheckResize(IntPtr window, int clientWidth, bool signing, bool editing) {
         var previous = SetThreadDpiAwarenessContext(new IntPtr(-4));
@@ -369,7 +387,7 @@ function Wait-Dialog([int]$ViewerId, [string]$Title) {
     throw "The dialog did not open: $Title"
 }
 
-function Wait-SignatureState([IntPtr]$Window, [string]$StatusText, [bool]$CanSave, [bool]$CanPickImage) {
+function Wait-SignatureState([IntPtr]$Window, [string]$StatusText, [bool]$CanSave, [bool]$CanPickImage, [int]$PollMs = 50) {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     do {
         $status = [SumiSmoke]::ReadText([SumiSmoke]::GetDlgItem($Window, 112))
@@ -380,7 +398,7 @@ function Wait-SignatureState([IntPtr]$Window, [string]$StatusText, [bool]$CanSav
             [SumiSmoke]::IsWindowVisible($certificate) -and [SumiSmoke]::IsWindowEnabled($certificate) -and
             ([SumiSmoke]::IsWindowEnabled($save) -eq $CanSave) -and
             ([SumiSmoke]::IsWindowEnabled($watermark) -eq $CanPickImage)) { return }
-        Start-Sleep -Milliseconds 50
+        Start-Sleep -Milliseconds $PollMs
     } while ($timer.Elapsed.TotalSeconds -lt 15)
     throw "Expected signature status '$StatusText', save $CanSave, watermark $CanPickImage; saw '$status'."
 }
@@ -600,6 +618,9 @@ try {
     Wait-SignatureState $window 'Drag to redraw' $true $true
     [SumiSmoke]::Click($window, 102)
     Wait-SignatureState $window 'The signature is on page 2' $false $true
+    if ([SumiSmoke]::IsWindowVisible([SumiSmoke]::GetDlgItem($window, 147))) {
+        throw 'A quick signing button remained on the wrong page.'
+    }
     [SumiSmoke]::Pick($window, 127, 2)
     Wait-SignatureState $window 'The signature will be invisible' $true $false
     Write-Host 'Verified that Find and signing controls are created on first use.'

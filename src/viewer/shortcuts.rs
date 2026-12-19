@@ -31,6 +31,7 @@ const BINDINGS: &[&str] = &[
     "Ctrl+Y / Ctrl+Shift+Z\tRedo the last edit",
     "Ctrl+Shift+S\tSave an annotated copy",
     "Ctrl+S\tSign PDF / save while signing",
+    "Ctrl+Enter\tSign drawn box and save in the same folder",
     "Esc\tLeave the current tool or dialog",
     "Tab / Shift+Tab\tFocus the next / previous control",
     "? (Shift+/)\tShow keyboard shortcuts",

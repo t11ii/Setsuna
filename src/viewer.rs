@@ -81,6 +81,7 @@ const CLEAR_SELECTION: usize = 141;
 const SHOW_SHORTCUTS: usize = 144;
 const BACK: usize = 145;
 const FORWARD: usize = 146;
+const SIGN_HERE: usize = 147;
 const RESTORE_TABS: usize = 0x1fd0;
 const FORGET_CERTIFICATE: usize = 0x1fe0;
 const RENDER_TIMER: usize = 1;
@@ -1330,9 +1331,12 @@ impl App {
         self.render();
         self.status();
     }
-    fn save_copy(&mut self, signed: bool) -> Result<(), String> {
+    fn save_copy(&mut self, command: usize) -> Result<(), String> {
+        let signed = matches!(command, SIGN_SAVE | SIGN_HERE);
+        let beside_original = command == SIGN_HERE;
         if self.writing
-            || (signed && !self.can_sign_here())
+            || (beside_original && !self.can_sign_beside_original())
+            || (command == SIGN_SAVE && !self.can_sign_here())
             || (!signed && (self.known_signed || self.signing.is_some() || !self.edits.can_save()))
         {
             return Ok(());
@@ -1359,8 +1363,13 @@ impl App {
         } else {
             (None, dialog::Purpose::HighlightedCopy(&self.path), None)
         };
-        let Some(path) = dialog::choose(self.hwnd, purpose)? else {
-            return Ok(());
+        let path = if beside_original {
+            self.path.clone()
+        } else {
+            let Some(path) = dialog::choose(self.hwnd, purpose)? else {
+                return Ok(());
+            };
+            path
         };
         let review_page = signed.then_some(self.page);
         let marks = self.edits.marks().to_vec();
@@ -1372,8 +1381,18 @@ impl App {
         std::thread::Builder::new()
             .name("pdf-save".into())
             .spawn(move || {
-                let signature = cert.as_ref().map(|cert| (cert, appearance.as_ref()));
-                let result = save::copy(&source, &marks, signature, &path).map(|_| path);
+                let destination = if beside_original {
+                    save::Destination::BesideOriginal(&path)
+                } else {
+                    save::Destination::Chosen(&path)
+                };
+                let result = appearance
+                    .map(signing::PendingAppearance::load)
+                    .transpose()
+                    .and_then(|appearance| {
+                        let signature = cert.as_ref().map(|cert| (cert, appearance.as_ref()));
+                        save::copy(&source, &marks, signature, destination)
+                    });
                 worker::report(
                     hwnd,
                     &events,
@@ -1653,9 +1672,8 @@ impl App {
             SIGN_CERTIFICATE if !self.writing => self.choose_certificate(false)?,
             SIGN_PFX if !self.writing => self.choose_certificate(true)?,
             WATERMARK if !self.writing => self.choose_appearance()?,
-            SIGN_SAVE => self.save_copy(true)?,
+            SIGN_SAVE | SIGN_HERE | SAVE_MARKS => self.save_copy(id)?,
             SIGN_CANCEL if !self.writing => self.end_signing(),
-            SAVE_MARKS => self.save_copy(false)?,
             HIGHLIGHT | UNDERLINE | ERASER
                 if !self.writing
                     && !self.known_signed
@@ -1897,6 +1915,7 @@ impl App {
             (true, 0x4F) => Some(OPEN),
             (true, 0x47) => Some(PAGE),
             (true, 0x53) if unsafe { GetKeyState(VK_SHIFT as i32) } < 0 => Some(SAVE_MARKS),
+            (true, VK_RETURN) if self.can_sign_beside_original() => Some(SIGN_HERE),
             (true, 0x53) => Some(if self.signing.is_some() {
                 SIGN_SAVE
             } else {
@@ -1945,19 +1964,21 @@ impl App {
                 }
                 self.update_marks();
             }
-            if let Some((page, area)) = VIEW.with_borrow_mut(|v| v.take_signature())
+            if let Some(drawn) = VIEW.with_borrow_mut(|v| v.take_signature())
                 && let Some(session) = &mut self.signing
                 && session.drawing()
             {
-                session.drawn = Some((page, area));
-                self.sync_signature();
-                self.controls();
+                session.drawn = Some(drawn);
+                self.enable_signing_controls();
                 self.status();
             }
             // Native file and certificate dialogs have nested message loops.
             // They may consume a wakeup, but never the actual worker event.
             while let Ok(event) = self.receiver.try_recv() {
                 self.event(event);
+            }
+            if self.signing.is_some() && canvas::take_sign_button_update() {
+                self.sync_sign_button();
             }
             // Process an already queued file drop or Open command before
             // applying the background session load to an empty window.
@@ -2041,6 +2062,9 @@ impl App {
                             find::OPEN_FIND | CLOSE_TAB | NEXT_TAB | PREVIOUS_TAB | OPEN
                         ))
                 {
+                    if id == SIGN_HERE && msg.lParam & (1 << 30) != 0 {
+                        continue;
+                    }
                     if id == CLOSE_TAB {
                         tabs::post_selected(self.ui.tab_bar, id);
                     } else {

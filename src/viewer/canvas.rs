@@ -6,11 +6,12 @@ use crate::highlight::{
     HIGHLIGHT_OPACITY, Mark, MarkColor, MarkKind, MarkStyle, TextRun, UnitRect,
 };
 use crate::history::{Location, mark_at};
+use crate::quick_sign::DrawnBox;
 use crate::raster_size::{FIT_PIXELS, Zoom, fitted_page_size, view_pixel_limit};
 use crate::textselect::TextLayout;
 use crate::winpdf::{Bitmap, Frame};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{BTreeMap, VecDeque},
     mem::size_of,
     ptr::{null, null_mut},
@@ -146,14 +147,25 @@ pub struct Canvas {
     draw_signature: bool,
     signature: Option<UnitRect>,
     signature_preview: Option<UnitRect>,
-    placed_signature: Option<(u32, UnitRect)>,
+    placed_signature: Option<DrawnBox>,
     pub font: HFONT,
     pub headline: HFONT,
 }
 
-thread_local! { pub static VIEW: RefCell<Canvas> = RefCell::new(Canvas { empty: true, ..Default::default() }); }
+thread_local! {
+    pub static VIEW: RefCell<Canvas> = RefCell::new(Canvas { empty: true, ..Default::default() });
+    // Coalesce geometry changes until the next message loop iteration. Win32
+    // can request a redraw while VIEW is already borrowed, so keep this separate.
+    static SIGN_BUTTON_DIRTY: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(super) fn take_sign_button_update() -> bool {
+    SIGN_BUTTON_DIRTY.take()
+}
 
 pub fn redraw(hwnd: HWND) {
+    // Full redraws include pan, zoom, page changes, resize and DPI changes.
+    SIGN_BUTTON_DIRTY.set(true);
     unsafe {
         InvalidateRect(hwnd, null(), 0);
     }
@@ -170,25 +182,10 @@ pub fn area(hwnd: HWND) -> (i32, i32) {
 pub fn scroll_reading(hwnd: HWND, dx: f64, dy: f64) -> bool {
     let Some((shift, update_layout)) = VIEW.with_borrow_mut(|v| {
         let r = v.reading.as_mut()?;
-        let old = r.layout.visible();
-        if !r.layout.scroll(dx, dy) {
-            return None;
-        }
-        let new = r.layout.visible();
-        let shift = if dx == 0.0 {
-            old.first()
-                .and_then(|p| new.iter().find(|q| q.page == p.page).map(|q| q.y - p.y))
-                .or_else(|| {
-                    new.first()
-                        .and_then(|q| old.iter().find(|p| p.page == q.page).map(|p| q.y - p.y))
-                })
-        } else {
-            None
-        };
-        let range = new.first().zip(new.last()).map(|(a, b)| (a.page, b.page));
+        let update = r.layout.scroll_pixels(dx, dy)?;
         Some((
-            shift,
-            range != v.visible_range || r.layout.position.page != v.page,
+            update.shift,
+            update.range != v.visible_range || r.layout.position.page != v.page,
         ))
     }) else {
         return false;
@@ -323,11 +320,7 @@ impl Canvas {
         };
         r.layout
             .configure(area(hwnd), dips(hwnd, 18), dips(hwnd, 18), self.zoom);
-        let visible = r.layout.visible();
-        self.visible_range = visible
-            .first()
-            .zip(visible.last())
-            .map(|(first, last)| (first.page, last.page));
+        self.visible_range = r.layout.visible_range();
         self.page = r.layout.position.page;
         self.page
     }
@@ -349,12 +342,7 @@ impl Canvas {
             if !reading.frames.get(&index).is_some_and(|p| p.image.is_ok()) {
                 return false;
             }
-            let Some(p) = reading
-                .layout
-                .visible()
-                .into_iter()
-                .find(|p| p.page == index)
-            else {
+            let Some(p) = reading.layout.visible().iter().find(|p| p.page == index) else {
                 return false;
             };
             PageArea {
@@ -506,9 +494,13 @@ impl Canvas {
             if !r.layout.wanted().contains(&page) {
                 return false;
             }
-            let before = r.layout.visible();
+            let visible = r.layout.visible();
+            let on_screen = visible.iter().any(|p| p.page == page);
+            let mut repaint = on_screen;
             if let Ok(frame) = &result {
+                let before = (!on_screen).then(|| visible.to_vec());
                 r.layout.measured(page, frame.ratio);
+                repaint |= before.is_some_and(|old| old != r.layout.visible());
             }
             let limited_to = result.as_ref().ok().and_then(|f| f.limited_to);
             let image = result.map(|frame| frame.bitmap);
@@ -520,7 +512,7 @@ impl Canvas {
                     image,
                 },
             );
-            return before.iter().any(|p| p.page == page) || before != r.layout.visible();
+            return repaint;
         } else if self.page == page {
             self.single_quality = Some(quality);
             match result {
@@ -545,16 +537,45 @@ impl Canvas {
         }
     }
 
-    pub fn set_signature(&mut self, draw: bool, area: Option<UnitRect>) {
-        if self.draw_signature != draw || self.signature != area {
+    pub fn set_signature(&mut self, draw: bool, area: Option<UnitRect>) -> bool {
+        let changed = self.signature != area;
+        if self.draw_signature != draw || changed {
+            SIGN_BUTTON_DIRTY.set(true);
             self.cancel_drag();
             self.draw_signature = draw;
             self.signature = area;
         }
+        changed
     }
 
-    pub fn take_signature(&mut self) -> Option<(u32, UnitRect)> {
+    pub fn take_signature(&mut self) -> Option<DrawnBox> {
         self.placed_signature.take()
+    }
+
+    pub(super) fn sign_button(&mut self, hwnd: HWND, drawn: DrawnBox) -> Option<RECT> {
+        if !self.draw_signature
+            || !drawn.matches_page(self.page, self.signature)
+            || self.drag.is_some()
+            || self.bitmap.is_none()
+            || self.reading.is_some()
+        {
+            return None;
+        }
+        let bounds = rect(hwnd);
+        let frame = self.layout(hwnd).pixels(&drawn.area);
+        let size = (dips(hwnd, 124), dips(hwnd, 34));
+        let (x, y) = drawn.button_position(
+            [frame.left, frame.top, frame.right, frame.bottom],
+            (bounds.right, bounds.bottom),
+            size,
+            dips(hwnd, 6),
+        )?;
+        Some(RECT {
+            left: x,
+            top: y,
+            right: x + size.0,
+            bottom: y + size.1,
+        })
     }
 
     pub fn set_marks(&mut self, marks: &[Mark], page: u32) {
@@ -735,6 +756,9 @@ impl Canvas {
         };
         self.capture_window = hwnd;
         self.preview.clear();
+        if self.draw_signature && self.drag.is_some() {
+            SIGN_BUTTON_DIRTY.set(true);
+        }
         self.drag.is_some()
     }
 
@@ -742,7 +766,7 @@ impl Canvas {
         if !self.text_selection_enabled {
             return Drag::Pan(point);
         }
-        let Some((page, area)) = reading.layout.visible().into_iter().find_map(|p| {
+        let Some((page, area)) = reading.layout.visible().iter().find_map(|p| {
             let area = PageArea {
                 x: p.x,
                 y: p.y,
@@ -890,6 +914,9 @@ impl Canvas {
     }
 
     fn finish_drag(&mut self, hwnd: HWND, point: (i32, i32)) -> bool {
+        if self.draw_signature {
+            SIGN_BUTTON_DIRTY.set(true);
+        }
         if let Some(Drag::Erase(index)) = self.drag {
             self.drag = None;
             let page = self.layout(hwnd);
@@ -910,9 +937,16 @@ impl Canvas {
             return false;
         }
         if let Some(area) = self.signature_preview.take() {
-            self.placed_signature = Some((self.page, area));
+            let frame = self.layout(hwnd).pixels(&area);
+            self.placed_signature = Some(DrawnBox {
+                page: self.page,
+                area,
+                end_right: point.0 >= (frame.left + frame.right) / 2,
+                end_bottom: point.1 >= (frame.top + frame.bottom) / 2,
+            });
+            // update_preview already invalidated the old and new rectangles.
+            // Committing the same outline needs no full-page blit.
             self.signature = Some(area);
-            redraw(hwnd);
             return true;
         }
         if self.preview.is_empty() {
@@ -1099,14 +1133,31 @@ fn paint_find(dc: HDC, clip: RECT, page: PageArea, index: u32, matches: &super::
     }
 }
 
-fn draw_bitmap(dc: HDC, page: PageArea, img: &Bitmap) {
-    let PageArea { x, y, w, h } = page;
+fn draw_bitmap(dc: HDC, page: PageArea, img: &Bitmap, clip: RECT) {
+    let PageArea { x, mut y, w, mut h } = page;
+    let scaled = (w, h) != (img.width as i32, img.height as i32);
+    let mut rows = img.height as i32;
+    let mut pixels = &img.pixels[..];
+    if !scaled {
+        // ScrollWindowEx and signature previews normally expose a small band.
+        // Pass only those top-down BGRA rows to GDI, keeping the original stride.
+        let first = (clip.top - y).max(0);
+        let end = (clip.bottom - y).min(h);
+        if first >= end {
+            return;
+        }
+        let stride = img.width as usize * 4;
+        pixels = &pixels[first as usize * stride..end as usize * stride];
+        y += first;
+        rows = end - first;
+        h = rows;
+    }
     unsafe {
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: size_of::<BITMAPINFOHEADER>() as u32,
                 biWidth: img.width as i32,
-                biHeight: -(img.height as i32),
+                biHeight: -rows,
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB,
@@ -1114,7 +1165,7 @@ fn draw_bitmap(dc: HDC, page: PageArea, img: &Bitmap) {
             },
             ..Default::default()
         };
-        if (w, h) != (img.width as i32, img.height as i32) {
+        if scaled {
             // Preserve fine lines while showing the last frame at a new size.
             SetStretchBltMode(dc, HALFTONE);
             SetBrushOrgEx(dc, x, y, null_mut());
@@ -1128,8 +1179,8 @@ fn draw_bitmap(dc: HDC, page: PageArea, img: &Bitmap) {
             0,
             0,
             img.width as i32,
-            img.height as i32,
-            img.pixels.as_ptr().cast(),
+            rows,
+            pixels.as_ptr().cast(),
             &info,
             DIB_RGB_COLORS,
             SRCCOPY,
@@ -1142,7 +1193,7 @@ fn draw_reading(dc: HDC, bounds: RECT, clip: RECT, state: &Canvas, reading: &Rea
     let pages = reading.layout.visible();
     unsafe {
         let saved = SaveDC(dc);
-        for p in &pages {
+        for p in pages {
             ExcludeClipRect(dc, p.x, p.y, p.x + p.w, p.y + p.h);
         }
         fill(dc, &bounds, palette.canvas);
@@ -1166,7 +1217,7 @@ fn draw_reading(dc: HDC, bounds: RECT, clip: RECT, state: &Canvas, reading: &Rea
             };
             let cached = reading.frames.get(&p.page).map(|f| &f.image);
             if let Some(Ok(image)) = cached {
-                draw_bitmap(dc, page, image);
+                draw_bitmap(dc, page, image, clip);
                 paint_highlights(dc, clip, page, p.page, state);
             } else {
                 fill(dc, &paper, 0x00ffffff);
@@ -1206,7 +1257,7 @@ fn draw(hwnd: HWND, dc: HDC, clip: RECT, state: &mut Canvas) {
                 palette.edge,
             );
             RestoreDC(dc, saved);
-            draw_bitmap(dc, page, img);
+            draw_bitmap(dc, page, img, clip);
             paint_highlights(dc, clip, page, state.page, state);
             if let Some(area) = state.signature_preview.or(state.signature) {
                 let mut bounds = page.pixels(&area);
@@ -1352,6 +1403,9 @@ pub unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
         }
         WM_CAPTURECHANGED | WM_CANCELMODE => {
             let preview = VIEW.with_borrow_mut(|v| {
+                if v.draw_signature && v.drag.is_some() {
+                    SIGN_BUTTON_DIRTY.set(true);
+                }
                 // Releasing our own capture is normal after recording the
                 // endpoint of a drag while its page's text is still loading.
                 if msg == WM_CAPTURECHANGED
@@ -1448,7 +1502,12 @@ mod tests {
         let mut layout = Layout::new(2, Position::at(1));
         layout.configure((600, 440), 18, 18, Zoom::Scale(1.0));
         layout.measured(1, 300.0 / 220.0);
-        let page = layout.visible().into_iter().find(|p| p.page == 1).unwrap();
+        let page = layout
+            .visible()
+            .iter()
+            .find(|p| p.page == 1)
+            .copied()
+            .unwrap();
         let mut state = Canvas {
             reading: Some(Reading {
                 layout,
@@ -1546,6 +1605,31 @@ mod tests {
             let original = SelectObject(dc, dib);
             draw_reading(dc, bounds, bounds, &state, &reading);
             let samples = [20, 52, 72].map(|y| GetPixel(dc, 40, y));
+            // An unscaled page starts above the window. A partial paint must
+            // take rows 30 and 31 from the image and leave adjacent rows alone.
+            let stripes = Bitmap {
+                width: 80,
+                height: 96,
+                pixels: (0..96u8)
+                    .flat_map(|row| [0, 0, row, 255].repeat(80))
+                    .collect(),
+            };
+            draw_bitmap(
+                dc,
+                PageArea {
+                    x: 0,
+                    y: -10,
+                    w: 80,
+                    h: 96,
+                },
+                &stripes,
+                RECT {
+                    top: 20,
+                    bottom: 22,
+                    ..bounds
+                },
+            );
+            let partial = [19, 20, 21, 22].map(|y| GetPixel(dc, 40, y));
             SelectObject(dc, original);
             DeleteObject(dib);
             DeleteDC(dc);
@@ -1553,6 +1637,7 @@ mod tests {
                 samples,
                 [0xff, super::super::theme::palette().canvas, 0xff0000]
             );
+            assert_eq!(partial, [0xff, 30, 31, 0xff]);
         }
     }
 

@@ -1,11 +1,13 @@
 use super::{
-    App, Controls, Event, SIGN_CANCEL, SIGN_CERTIFICATE, SIGN_PFX, SIGN_POSITION, SIGN_SAVE, VIEW,
-    WATERMARK, canvas, create_child, dialog, notice, save, theme, toolbar, wide, worker,
+    App, Controls, Event, SIGN_CANCEL, SIGN_CERTIFICATE, SIGN_HERE, SIGN_PFX, SIGN_POSITION,
+    SIGN_SAVE, VIEW, WATERMARK, canvas, create_child, dialog, notice, save, theme, toolbar, wide,
+    worker,
 };
 use crate::{
     highlight::UnitRect,
     pdfseal,
     preferences::{self, Identity, PfxIdentity},
+    quick_sign::DrawnBox,
     wincrypto::{CertificateSelection, SigningCertificate},
 };
 use std::{
@@ -15,9 +17,9 @@ use std::{
 };
 use windows_sys::Win32::{
     Foundation::{HWND, RECT},
-    Graphics::Gdi::HFONT,
+    Graphics::Gdi::{EqualRect, HFONT, MapWindowPoints},
     UI::{
-        Input::KeyboardAndMouse::{EnableWindow, SetFocus},
+        Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus},
         WindowsAndMessaging::*,
     },
 };
@@ -29,6 +31,7 @@ pub(super) struct Bar {
     pub(super) certificate: HWND,
     pub(super) pfx: HWND,
     save: HWND,
+    save_here: HWND,
     cancel: HWND,
 }
 
@@ -46,6 +49,7 @@ impl Bar {
                 SIGN_CERTIFICATE,
                 SIGN_PFX,
                 SIGN_SAVE,
+                SIGN_HERE,
                 SIGN_CANCEL,
             ],
             |toolbar| {
@@ -57,12 +61,17 @@ impl Bar {
                     WS_TABSTOP | CBS_DROPDOWNLIST as u32,
                 )?;
                 theme::style_control(position)?;
+                let save_here =
+                    create_child(hwnd, "BUTTON", "Sign and save", SIGN_HERE, WS_TABSTOP)?;
+                theme::style_control(save_here)?;
+                toolbar.sign_here_tip(save_here)?;
                 Ok(Self {
                     position,
                     watermark: toolbar.hidden_button(WATERMARK, toolbar::DEFAULT_WATERMARK)?,
                     certificate: toolbar.hidden_button(SIGN_CERTIFICATE, toolbar::CERTIFICATE)?,
                     pfx: toolbar.hidden_button(SIGN_PFX, toolbar::PFX)?,
                     save: toolbar.hidden_button(SIGN_SAVE, toolbar::CONFIRM)?,
+                    save_here,
                     cancel: toolbar.hidden_button(SIGN_CANCEL, toolbar::CANCEL)?,
                 })
             },
@@ -70,6 +79,8 @@ impl Bar {
     }
 
     pub(super) fn show(self, visible: bool) {
+        // The floating button gets its own visibility once a box has been drawn.
+        unsafe { ShowWindow(self.save_here, SW_HIDE) };
         for control in [
             self.position,
             self.watermark,
@@ -83,7 +94,9 @@ impl Bar {
     }
 
     pub(super) fn font(self, font: HFONT) {
-        unsafe { SendMessageW(self.position, WM_SETFONT, font as usize, 1) };
+        for control in [self.position, self.save_here] {
+            unsafe { SendMessageW(control, WM_SETFONT, font as usize, 1) };
+        }
     }
 
     fn reset_positions(self) {
@@ -181,6 +194,7 @@ impl Choices {
     }
 }
 
+#[derive(Clone)]
 struct ArtworkFile {
     path: PathBuf,
     bytes: Option<Arc<[u8]>>,
@@ -192,13 +206,38 @@ impl ArtworkFile {
     }
 
     fn read(
-        &self,
+        self,
         load: impl FnOnce(&Path) -> Result<Arc<[u8]>, String>,
     ) -> Result<Arc<[u8]>, String> {
-        match &self.bytes {
-            Some(bytes) => Ok(bytes.clone()),
+        match self.bytes {
+            Some(bytes) => Ok(bytes),
             None => load(&self.path),
         }
+    }
+}
+
+// Snapshot the user's choices on the UI thread. Previously selected files are
+// already in memory; loading remembered paths and rendering a PDF watermark
+// belong on the save worker, before reading the full source PDF.
+pub(super) struct PendingAppearance {
+    target: pdfseal::Target,
+    watermark: Option<ArtworkFile>,
+    signature_image: Option<ArtworkFile>,
+}
+
+impl PendingAppearance {
+    pub(super) fn load(self) -> Result<save::Appearance, String> {
+        Ok(save::Appearance {
+            target: self.target,
+            watermark: self
+                .watermark
+                .map(|w| w.read(watermark_bytes))
+                .transpose()?,
+            signature_image: self
+                .signature_image
+                .map(|file| file.read(signature_image_bytes))
+                .transpose()?,
+        })
     }
 }
 
@@ -206,7 +245,7 @@ impl ArtworkFile {
 pub(super) struct Session {
     choices: Option<Choices>,
     selected: Option<usize>,
-    pub drawn: Option<(u32, UnitRect)>,
+    pub drawn: Option<DrawnBox>,
     watermark: Option<ArtworkFile>,
     signature_image: Option<ArtworkFile>,
     certificate: Option<CertificateSelection>,
@@ -306,16 +345,16 @@ impl Session {
 
     fn placement(&self) -> Option<(u32, UnitRect)> {
         match self.position()? {
-            Position::Draw => self.drawn,
+            Position::Draw => self.drawn.map(|b| (b.page, b.area)),
             Position::Field(field) => Some((field.page, field.area)),
             Position::Invisible => None,
         }
     }
 
-    pub fn appearance(&self) -> Result<Option<save::Appearance>, String> {
+    pub fn appearance(&self) -> Result<Option<PendingAppearance>, String> {
         let target = match self.position().ok_or("Choose a signature position.")? {
             Position::Draw => {
-                let (page, r) = self
+                let DrawnBox { page, area: r, .. } = self
                     .drawn
                     .ok_or("Drag a box where the signature should appear.")?;
                 pdfseal::Target::Area {
@@ -326,18 +365,10 @@ impl Session {
             Position::Field(field) => pdfseal::Target::Field(field.id.clone()),
             Position::Invisible => return Ok(None),
         };
-        Ok(Some(save::Appearance {
+        Ok(Some(PendingAppearance {
             target,
-            watermark: self
-                .watermark
-                .as_ref()
-                .map(|w| w.read(watermark_bytes))
-                .transpose()?,
-            signature_image: self
-                .signature_image
-                .as_ref()
-                .map(|file| file.read(signature_image_bytes))
-                .transpose()?,
+            watermark: self.watermark.clone(),
+            signature_image: self.signature_image.clone(),
         }))
     }
 
@@ -375,7 +406,8 @@ impl Session {
                 page + 1
             ),
             Some(_) if self.drawing() => {
-                "The blue box shows the signature position. Drag to redraw it.".into()
+                "Sign and save in the same folder  ·  Ctrl+S to save elsewhere  ·  Drag to redraw"
+                    .into()
             }
             Some(_) => "The blue box shows the selected signature field.".into(),
             None => "Drag from corner to corner to place the signature.".into(),
@@ -384,6 +416,67 @@ impl Session {
 }
 
 impl App {
+    fn sign_button_bounds(&self) -> Option<RECT> {
+        let session = self.signing.as_ref()?;
+        let drawn = session.drawn?;
+        if self.writing || !session.drawing() || self.page != drawn.page {
+            return None;
+        }
+        VIEW.with_borrow_mut(|v| v.sign_button(self.ui.canvas, drawn))
+    }
+
+    pub(super) fn can_sign_beside_original(&self) -> bool {
+        self.ui
+            .signing
+            .is_some_and(|bar| Controls::shown(bar.save_here))
+            && self.sign_button_bounds().is_some()
+            && self.can_sign_here()
+    }
+
+    // Follow the same canvas transform as the outline, including during resize,
+    // panning and DPI changes. Never take focus just because a drag ended.
+    pub(super) fn sync_sign_button(&self) {
+        let Some(bar) = self.ui.signing else { return };
+        let button = bar.save_here;
+        let shown = Controls::shown(button);
+        let Some(mut target) = self.sign_button_bounds() else {
+            if shown {
+                unsafe {
+                    if GetFocus() == button {
+                        SetFocus(self.ui.canvas);
+                    }
+                    ShowWindow(button, SW_HIDE);
+                }
+            }
+            return;
+        };
+        unsafe {
+            MapWindowPoints(self.ui.canvas, self.hwnd, (&raw mut target).cast(), 2);
+            if shown {
+                let mut current = RECT::default();
+                GetWindowRect(button, &mut current);
+                MapWindowPoints(
+                    std::ptr::null_mut(),
+                    self.hwnd,
+                    (&raw mut current).cast(),
+                    2,
+                );
+                if EqualRect(&current, &target) != 0 {
+                    return;
+                }
+            }
+            SetWindowPos(
+                button,
+                std::ptr::null_mut(),
+                target.left,
+                target.top,
+                target.right - target.left,
+                target.bottom - target.top,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW,
+            );
+        }
+    }
+
     pub(super) fn can_sign_here(&self) -> bool {
         let (Some(session), Some(bar)) = (&self.signing, self.ui.signing) else {
             return false;
@@ -423,8 +516,8 @@ impl App {
             .and_then(Session::placement)
             .filter(|(page, _)| *page == self.page)
             .map(|(_, r)| r);
-        VIEW.with_borrow_mut(|v| v.set_signature(draw, area));
-        if session.is_some() {
+        let changed = VIEW.with_borrow_mut(|v| v.set_signature(draw, area));
+        if session.is_some() && changed {
             canvas::redraw(self.ui.canvas);
         }
     }
@@ -663,24 +756,21 @@ fn signature_image_bytes(path: &Path) -> Result<Arc<[u8]>, String> {
         })
 }
 
+fn render_watermark(path: &Path) -> Result<Vec<u8>, String> {
+    if path.metadata().map_err(|e| e.to_string())?.len() > 32 * 1024 * 1024 {
+        return Err("Choose a watermark PDF no larger than 32 MiB.".into());
+    }
+    let pdf = crate::winpdf::Document::open_file(path)?;
+    if pdf.page_count() != 1 {
+        return Err("Choose a single-page watermark PDF.".into());
+    }
+    let bitmap = pdf.render_fit(0, (1024, 1024), 1.0)?;
+    crate::cli::page_png(bitmap.width, bitmap.height, &bitmap.pixels, None)
+}
+
 fn watermark_bytes(path: &Path) -> Result<Arc<[u8]>, String> {
     let result = if pdf_path(path) {
-        std::thread::scope(|scope| {
-            scope
-                .spawn(|| {
-                    if path.metadata().map_err(|e| e.to_string())?.len() > 32 * 1024 * 1024 {
-                        return Err("Choose a watermark PDF no larger than 32 MiB.".into());
-                    }
-                    let pdf = crate::winpdf::Document::open_file(path)?;
-                    if pdf.page_count() != 1 {
-                        return Err("Choose a single-page watermark PDF.".into());
-                    }
-                    let bitmap = pdf.render_fit(0, (1024, 1024), 1.0)?;
-                    crate::cli::page_png(bitmap.width, bitmap.height, &bitmap.pixels, None)
-                })
-                .join()
-        })
-        .map_err(|_| "Could not render the watermark PDF.".to_owned())?
+        render_watermark(path)
     } else {
         crate::read_watermark(path)
     };
@@ -757,6 +847,53 @@ fn appearance_menu(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn saving_defers_remembered_files_and_keeps_the_selected_artwork() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("signature.jpg");
+        let choices = Choices::from_inspection(&json!({
+            "alreadySigned": false, "allowsNewField": true, "fields": []
+        }))
+        .unwrap();
+        let mut session = Session {
+            choices: Some(choices),
+            selected: Some(0),
+            drawn: Some(DrawnBox {
+                page: 0,
+                area: UnitRect {
+                    left: 0.1,
+                    top: 0.2,
+                    right: 0.6,
+                    bottom: 0.3,
+                },
+                end_right: true,
+                end_bottom: true,
+            }),
+            signature_image: Some(ArtworkFile::from_path(path.clone())),
+            ..Default::default()
+        };
+        // Missing paths are reported by the worker, without signing an
+        // unintended copy using the default appearance.
+        let pending = session.appearance().unwrap().unwrap();
+        assert!(
+            std::thread::spawn(move || pending.load())
+                .join()
+                .unwrap()
+                .is_err()
+        );
+        let pending = session.appearance().unwrap().unwrap();
+        std::fs::write(
+            &path,
+            include_bytes!("../../tests/fixtures/SignatureImage.jpg"),
+        )
+        .unwrap();
+        let image = pending.load().unwrap().signature_image.unwrap();
+        session.signature_image.as_mut().unwrap().bytes = Some(image.clone());
+        std::fs::remove_file(path).unwrap();
+        let saved = session.appearance().unwrap().unwrap().load().unwrap();
+        assert!(Arc::ptr_eq(&image, &saved.signature_image.unwrap()));
+    }
 
     #[test]
     fn restricted_picker_only_resolves_permitted_fields() {

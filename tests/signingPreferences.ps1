@@ -76,6 +76,60 @@ function Assert-GuiSignature([string]$OutputPdf, [string]$Thumbprint, [string]$W
     }
 }
 
+function Test-DrawnSignature([string]$ExecutablePath, [string]$ProfileDirectory, [string]$Folder, $Identity) {
+    # Reuse the previous launch's PFX and artwork. This PDF has no form fields.
+    $original = Join-Path $Folder '申請書.v2.pdf'
+    $taken = Join-Path $Folder '申請書.v2-signed.pdf'
+    $output = Join-Path $Folder '申請書.v2-signed-2.pdf'
+    Write-ReadingPdf $original 2
+    Copy-Item -LiteralPath $original -Destination $taken
+    $before = (Get-FileHash -LiteralPath $original).Hash
+    $viewer = Start-SmokeViewer $ExecutablePath $ProfileDirectory @($original)
+    try {
+        $window = Wait-Page $viewer '申請書.v2.pdf' '1 / 2' ([Diagnostics.Stopwatch]::StartNew()) -Quiet
+        $baseline = $viewer.WorkingSet64
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        [SumiSmoke]::Click($window, 107)
+        Wait-SignatureState $window 'Drag from corner to corner' $false $true -PollMs 5
+        $drawMs = $timer.Elapsed.TotalMilliseconds
+        if ([SumiSmoke]::IsWindowVisible([SumiSmoke]::GetDlgItem($window, 147))) {
+            throw 'Sign and save appeared before placing a box.'
+        }
+        $timer.Restart()
+        [SumiSmoke]::DragOnPage($window, 612, 792, 0.45, 0.86, 0.95, 0.99)
+        while (![SumiSmoke]::QuickSignReady($window) -and $timer.ElapsedMilliseconds -lt 5000) {
+            [Threading.Thread]::Sleep(2)
+        }
+        $buttonMs = $timer.Elapsed.TotalMilliseconds
+        if (![SumiSmoke]::QuickSignReady($window) -or (Test-Path -LiteralPath $output)) {
+            throw 'Drawing must show a clickable button and wait for confirmation.'
+        }
+        Wait-SignatureState $window 'Drag to redraw' $true $true
+        $timer.Restart()
+        [SumiSmoke]::Click($window, 147)
+        Wait-SavedCopy $window '申請書.v2-signed-2.pdf' $true
+        [void](Wait-Page $viewer '申請書.v2-signed-2.pdf' '1 / 2' $timer -Quiet)
+        # Observe the controls from a different process. These times include polling.
+        Write-Host (("Quick signing (2 pages, remembered PFX, includes polling): draw ready {0:N1} ms, " +
+            "drag to clickable button {1:N1} ms, save to signed tab {2:N1} ms, " +
+            "initial / peak working set {3:N1} / {4:N1} MiB, EXE {5} bytes.") -f
+            $drawMs, $buttonMs, $timer.Elapsed.TotalMilliseconds, ($baseline / 1048576),
+            ($viewer.PeakWorkingSet64 / 1048576), (Get-Item -LiteralPath $ExecutablePath).Length)
+        if ((Get-FileHash -LiteralPath $original).Hash -ne $before -or
+            (Get-FileHash -LiteralPath $taken).Hash -ne $before) {
+            throw 'Quick signing changed the original or an earlier signed copy.'
+        }
+        Assert-GuiSignature $output $Identity.Thumbprint 'png' 'png'
+        if (!$viewer.CloseMainWindow() -or !$viewer.WaitForExit(5000) -or $viewer.ExitCode -ne 0) {
+            throw 'Quick signing viewer did not close normally.'
+        }
+        Write-Host 'Verified a drawn signature, one-click save beside original, and no overwrites.'
+    } finally {
+        if (!$viewer.HasExited) { $viewer.Kill(); $viewer.WaitForExit() }
+        $viewer.Dispose()
+    }
+}
+
 function Test-SigningPreferences([string]$ExecutablePath, [string]$InputPdf, [string]$Folder, $Identity) {
     Add-Type -AssemblyName System.Security.Cryptography.Pkcs
     Add-Type -AssemblyName System.Drawing
@@ -221,6 +275,7 @@ function Test-SigningPreferences([string]$ExecutablePath, [string]$InputPdf, [st
                 Assert-GuiSignature $signedPaths[0] $Identity.Thumbprint $expectedWatermark $expectedImage
             }
             finally { Remove-Item -LiteralPath $signedPaths[0] }
+            if ($run -eq 1) { Test-DrawnSignature $ExecutablePath $profileDir $Folder $Identity }
         } finally {
             if (!$viewer.HasExited) { $viewer.Kill(); $viewer.WaitForExit() }
             $viewer.Dispose()

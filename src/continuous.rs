@@ -38,11 +38,14 @@ pub struct Layout {
     zoom: Zoom,
     ratios: BTreeMap<u32, f64>,
     typical: Option<f64>,
+    // A wheel tick, its paint and the renderer all need the same placements.
+    // Keep only the current viewport and reuse its storage across ticks.
+    visible: Vec<Placement>,
 }
 
 impl Layout {
     pub fn new(count: u32, position: Position) -> Self {
-        Self {
+        let mut layout = Self {
             count,
             position,
             area: (1, 1),
@@ -55,7 +58,10 @@ impl Layout {
                 .map(|ratio| (position.page, ratio))
                 .collect(),
             typical: position.ratio,
-        }
+            visible: Vec::new(),
+        };
+        layout.refresh_visible();
+        layout
     }
 
     pub fn configure(&mut self, area: (i32, i32), margin: i32, gap: i32, zoom: Zoom) {
@@ -114,6 +120,7 @@ impl Layout {
             let maximum = offset / stride;
             self.position.fraction = self.position.fraction.clamp(maximum.min(0.0), maximum);
         }
+        self.refresh_visible();
     }
 
     pub fn jump(&mut self, page: u32) {
@@ -131,6 +138,7 @@ impl Layout {
             self.ratios.insert(position.page, ratio);
         }
         self.forget_distant_sizes();
+        self.refresh_visible();
     }
 
     pub fn reveal_offset(&mut self, page: u32, dx: f64, dy: f64) -> bool {
@@ -163,6 +171,10 @@ impl Layout {
         self.position.page = page;
         self.position.ratio = self.ratios.get(&page).copied();
         self.position.fraction = (offset / self.stride(page)).clamp(0.0, 1.0);
+        if old.page != page {
+            self.forget_distant_sizes();
+        }
+        self.clamp();
         if dy > 0.0
             && page + 1 < self.count
             && self.visible().last().is_some_and(|last| {
@@ -172,10 +184,7 @@ impl Layout {
             self.position.page = self.count - 1;
             self.position.ratio = self.ratios.get(&self.position.page).copied();
             self.position.fraction = 1.0;
-        }
-        self.clamp();
-        if old.page != page {
-            self.forget_distant_sizes();
+            self.clamp();
         }
         old.page != self.position.page
             || old.fraction != self.position.fraction
@@ -204,10 +213,10 @@ impl Layout {
         }
     }
 
-    pub fn visible(&self) -> Vec<Placement> {
-        let mut pages = Vec::new();
+    fn refresh_visible(&mut self) {
+        self.visible.clear();
         if self.count == 0 {
-            return pages;
+            return;
         }
         let mut index = self.position.page;
         let mut y = self.margin - (self.position.fraction * self.stride(index)).round() as i32;
@@ -219,11 +228,39 @@ impl Layout {
             let placement = self.place(index, y);
             y += placement.h + self.gap;
             if placement.y + placement.h > 0 {
-                pages.push(placement);
+                self.visible.push(placement);
             }
             index += 1;
         }
-        pages
+    }
+
+    pub fn visible(&self) -> &[Placement] {
+        &self.visible
+    }
+
+    pub fn visible_range(&self) -> Option<(u32, u32)> {
+        Some((self.visible.first()?.page, self.visible.last()?.page))
+    }
+
+    /// During a vertical scroll an overlapping viewport keeps at least
+    /// one of its old edge pages. Only those two positions need a snapshot.
+    pub fn scroll_pixels(&mut self, dx: f64, dy: f64) -> Option<Scroll> {
+        let edges = [self.visible.first().copied(), self.visible.last().copied()];
+        if !self.scroll(dx, dy) {
+            return None;
+        }
+        let shift = if dx == 0.0 {
+            edges.into_iter().flatten().find_map(|old| {
+                let new = self.visible.iter().find(|p| p.page == old.page)?;
+                Some(new.y - old.y)
+            })
+        } else {
+            None
+        };
+        Some(Scroll {
+            shift,
+            range: self.visible_range(),
+        })
     }
 
     pub fn wanted(&self) -> Vec<u32> {
@@ -251,6 +288,12 @@ impl Layout {
     }
 }
 
+pub struct Scroll {
+    /// None when the entire viewport needs repainting.
+    pub shift: Option<i32>,
+    pub range: Option<(u32, u32)>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,6 +302,27 @@ mod tests {
         let mut l = Layout::new(count, Position::at(0));
         l.configure((600, 800), 18, 14, Zoom::Scale(1.0));
         l
+    }
+
+    #[test]
+    fn scroll_shifts_match_overlapping_pages_and_reuse_the_viewport() {
+        let mut pages = layout(240);
+        pages.measured(0, 0.7);
+        pages.measured(1, 1.45);
+        pages.measured(2, 0.7);
+        assert!(pages.scroll_pixels(0.0, -10.0).is_none());
+        let buffer = pages.visible().as_ptr();
+        for dy in [100.0, 735.0, 350.0, -350.0, -735.0, -100.0] {
+            let change = pages.scroll_pixels(0.0, dy).unwrap();
+            assert_eq!(change.shift, Some(-dy as i32));
+            assert_eq!(change.range, pages.visible_range());
+            assert_eq!(pages.visible().as_ptr(), buffer);
+        }
+        let far = pages.scroll_pixels(0.0, 8000.0).unwrap();
+        assert_eq!(far.shift, None);
+        pages.configure((600, 800), 18, 14, Zoom::Scale(2.0));
+        assert_eq!(pages.scroll_pixels(100.0, 0.0).unwrap().shift, None);
+        assert_eq!(layout(0).visible_range(), None);
     }
 
     #[test]
@@ -289,7 +353,7 @@ mod tests {
         pages.configure((800, 600), 18, 18, Zoom::Scale(3.0));
         pages.scroll(180.0, 512.0);
         let position = pages.position;
-        let before = pages.visible();
+        let before = pages.visible().to_vec();
         pages.jump(900);
         pages.configure((800, 600), 18, 18, Zoom::Width);
         pages.restore(position);
@@ -305,14 +369,7 @@ mod tests {
         pages.measured(1, 0.25);
         pages.scroll(900.0, 0.0);
         pages.jump(1);
-        let narrow_x = |layout: &Layout| {
-            layout
-                .visible()
-                .into_iter()
-                .find(|p| p.page == 1)
-                .unwrap()
-                .x
-        };
+        let narrow_x = |layout: &Layout| layout.visible().iter().find(|p| p.page == 1).unwrap().x;
         let before = narrow_x(&pages);
         assert!(pages.reveal_offset(1, -70.0, 0.0));
         assert_eq!(narrow_x(&pages), before - 70);

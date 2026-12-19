@@ -20,6 +20,8 @@ mod macos_identity;
 mod pdfseal;
 #[cfg(any(windows, test))]
 mod preferences;
+#[cfg(any(windows, test))]
+mod quick_sign;
 #[cfg(any(windows, all(target_os = "macos", mupdf_backend), test))]
 mod raster_size;
 #[cfg(any(windows, all(target_os = "macos", mupdf_backend), test))]
@@ -47,6 +49,14 @@ fn main() {
 
 #[cfg(any(windows, all(target_os = "macos", mupdf_backend), test))]
 fn write_new(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    stage_copy(path, bytes)?
+        .persist_noclobber(path)
+        .map_err(|e| format!("新しい名前で保存できません。{e}"))?;
+    Ok(())
+}
+
+#[cfg(any(windows, all(target_os = "macos", mupdf_backend), test))]
+fn stage_copy(path: &std::path::Path, bytes: &[u8]) -> Result<tempfile::NamedTempFile, String> {
     use std::io::Write;
     let folder = path
         .parent()
@@ -57,9 +67,7 @@ fn write_new(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     file.write_all(bytes)
         .and_then(|()| file.as_file().sync_all())
         .map_err(|e| format!("ファイルを書き込めません。{e}"))?;
-    file.persist_noclobber(path)
-        .map_err(|e| format!("新しい名前で保存できません。{e}"))?;
-    Ok(())
+    Ok(file)
 }
 
 #[cfg(any(windows, all(target_os = "macos", mupdf_backend)))]

@@ -133,6 +133,14 @@ impl Toolbar {
         self.tooltip(button, w!("Go to page (Ctrl+G)"), TTM_ADDTOOLW)
     }
 
+    pub fn sign_here_tip(&self, button: HWND) -> Result<(), String> {
+        self.tooltip(
+            button,
+            w!("Sign and save a new copy in the same folder (Ctrl+Enter)"),
+            TTM_ADDTOOLW,
+        )
+    }
+
     pub fn color_tip(&mut self, picker: HWND) -> Result<(), String> {
         self.describe(picker, w!("Markup color"), TTM_ADDTOOLW)?;
         self.color = Some(picker);

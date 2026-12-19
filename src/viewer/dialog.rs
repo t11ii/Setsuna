@@ -62,15 +62,16 @@ fn choose_paths(hwnd: HWND, purpose: Purpose<'_>) -> Result<Vec<PathBuf>, String
         directory.extend(folder.as_os_str().encode_wide().chain([0]));
     }
     if let Purpose::SignedCopy(path) | Purpose::HighlightedCopy(path) = purpose {
-        let mut name = path
-            .file_stem()
-            .unwrap_or_else(|| OsStr::new("document"))
-            .to_owned();
-        name.push(if matches!(purpose, Purpose::SignedCopy(_)) {
-            "-signed.pdf"
+        let name = if matches!(purpose, Purpose::SignedCopy(_)) {
+            crate::quick_sign::signed_name(path, 1)
         } else {
-            "-highlighted.pdf"
-        });
+            let mut name = path
+                .file_stem()
+                .unwrap_or(OsStr::new("document"))
+                .to_owned();
+            name.push("-highlighted.pdf");
+            name
+        };
         let proposed = name.encode_wide().collect::<Vec<_>>();
         if proposed.len() < buffer.len() {
             buffer[..proposed.len()].copy_from_slice(&proposed);

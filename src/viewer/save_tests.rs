@@ -1,4 +1,4 @@
-use super::copy;
+use super::{Destination::Chosen, copy};
 use crate::highlight::{Mark, MarkColor, MarkKind, MarkStyle, TextRun, UnitRect};
 use crate::{wincrypto, winpdf};
 use lopdf::{Document, Object, Stream, dictionary};
@@ -94,9 +94,9 @@ fn windows_signs_the_viewed_pdf_and_preserves_existing_files() {
             let (source_path, target, taken) = (&source_path, &target, &taken);
             scope
                 .spawn(move || {
-                    copy(&source, &[], Some((&cert, None)), target).unwrap();
-                    assert!(copy(&source, &[], Some((&cert, None)), taken).is_err());
-                    assert!(copy(&source, &[], Some((&cert, None)), source_path).is_err());
+                    copy(&source, &[], Some((&cert, None)), Chosen(target)).unwrap();
+                    assert!(copy(&source, &[], Some((&cert, None)), Chosen(taken)).is_err());
+                    assert!(copy(&source, &[], Some((&cert, None)), Chosen(source_path)).is_err());
                 })
                 .join()
                 .unwrap();
@@ -149,9 +149,9 @@ fn windows_reopens_visible_highlights_in_unsigned_and_signed_copies() {
             })],
         },
     ];
-    copy(&source, &marks, None, &annotated).unwrap();
+    copy(&source, &marks, None, Chosen(&annotated)).unwrap();
     wincrypto::tests::with_test_certificate(|cert| {
-        copy(&source, &marks, Some((&cert, None)), &signed).unwrap()
+        copy(&source, &marks, Some((&cert, None)), Chosen(&signed)).unwrap();
     });
     assert_eq!(fs::read(&input).unwrap(), original);
 
@@ -285,7 +285,7 @@ fn windows_signs_the_selected_field_with_a_custom_watermark_and_pending_markup()
             &source,
             &[mark],
             Some((&cert, Some(&appearance))),
-            &destination,
+            Chosen(&destination),
         )
         .unwrap();
     });

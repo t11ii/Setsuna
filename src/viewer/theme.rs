@@ -265,7 +265,16 @@ fn paint_control(hwnd: HWND, dc: HDC, hot: bool) {
         } else {
             SendMessageW(hwnd, BM_GETSTATE, 0, 0) as u32 & BST_PUSHED != 0
         };
-        let bg = if enabled && pressed {
+        let primary = id == SIGN_HERE && enabled;
+        let bg = if primary {
+            if pressed {
+                rgb(0x78bcb0)
+            } else if hot {
+                rgb(0xb8ebdf)
+            } else {
+                p.accent
+            }
+        } else if enabled && pressed {
             rgb(0x414854)
         } else if selected && hot {
             rgb(0x394e48)
@@ -278,7 +287,9 @@ fn paint_control(hwnd: HWND, dc: HDC, hot: bool) {
         } else {
             p.chrome
         };
-        let fg = if !enabled {
+        let fg = if primary {
+            p.canvas
+        } else if !enabled {
             p.disabled
         } else if selected {
             p.accent
@@ -287,7 +298,7 @@ fn paint_control(hwnd: HWND, dc: HDC, hot: bool) {
         };
         fill(dc, &bounds, bg);
         if GetFocus() == hwnd {
-            frame(dc, &bounds, p.accent);
+            frame(dc, &bounds, if primary { p.canvas } else { p.accent });
         } else if combo {
             frame(dc, &bounds, p.edge);
         }
