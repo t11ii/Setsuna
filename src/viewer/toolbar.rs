@@ -1,5 +1,5 @@
-//! Native button captions use Segoe MDL2 Assets. Give each glyph an English
-//! accessible name and a native tooltip while preserving native input and state.
+//! Keep native buttons, keyboard handling, tooltips and English accessible
+//! names. The system contrast theme uses the native captions directly.
 use super::*;
 use windows::{
     Win32::{
@@ -17,6 +17,8 @@ use windows_sys::Win32::UI::Controls::{
 
 pub(super) const ICON_SIZE: i32 = 14;
 pub(super) const BUTTON_SIZE: i32 = 24;
+pub(super) const SIGN_WIDTH: i32 = 64;
+pub(super) const SIGN_GAP: i32 = 12;
 pub(super) const BUTTON_STEP: i32 = BUTTON_SIZE + 4;
 pub(super) const ROW_HEIGHT: i32 = 32;
 
@@ -49,7 +51,7 @@ pub(super) const ERASE_MARK: Icon = icon("\u{e75c}", w!("Eraser (E)"));
 pub(super) const UNDO_MARK: Icon = icon("\u{e7a7}", w!("Undo (Ctrl+Z)"));
 pub(super) const REDO_MARK: Icon = icon("\u{e7a6}", w!("Redo (Ctrl+Y or Ctrl+Shift+Z)"));
 pub(super) const SAVE_ANNOTATIONS: Icon = icon("\u{e74e}", w!("Save annotations… (Ctrl+Shift+S)"));
-pub(super) const SIGN_PDF: Icon = icon("\u{e76d}", w!("Sign PDF… (Ctrl+S)"));
+pub(super) const SIGN_PDF: Icon = icon("Sign", w!("Sign PDF… (Ctrl+S)"));
 pub(super) const PFX: Icon = icon("\u{e8b5}", w!("Load certificate from PFX"));
 pub(super) const CERTIFICATE: Icon =
     icon("\u{e8d7}", w!("Choose from the Windows certificate store"));
@@ -259,9 +261,10 @@ impl Toolbar {
         Ok(())
     }
 
-    pub fn set_font(&mut self, font: HFONT) {
+    pub fn set_font(&mut self, font: HFONT, sign: HWND, sign_font: HFONT) {
         self.font = font;
         for &button in &self.buttons {
+            let font = if button == sign { sign_font } else { font };
             unsafe {
                 SendMessageW(button, WM_SETFONT, font as usize, 1);
             }
@@ -384,9 +387,12 @@ mod tests {
                 GetStockObject(DEFAULT_GUI_FONT) as usize,
                 0,
             );
-            MoveWindow(picker, 0, 0, dips(parent, 82), dips(parent, 140), 1);
+            let side = dips(parent, BUTTON_SIZE);
+            MoveWindow(picker, 0, 0, side, dips(parent, 140), 1);
             ShowWindow(parent, SW_SHOWNOACTIVATE);
             let dc = GetDC(parent);
+            assert_eq!((rect(picker).right, rect(picker).bottom), (side, side));
+            assert!(SendMessageW(picker, CB_GETDROPPEDWIDTH, 0, 0) >= dips(parent, 100) as isize);
             for (index, (name, expected)) in COLORS.into_iter().enumerate() {
                 assert_eq!(
                     SendMessageW(
@@ -399,7 +405,21 @@ mod tests {
                 );
                 assert_eq!(SendMessageW(picker, CB_SETCURSEL, index, 0), index as isize);
                 let pixel = snapshot(picker, dc, |image, bounds| {
-                    GetPixel(image, bounds.right * 2 / 5, bounds.bottom / 2)
+                    if index == 0 && !theme::palette().high_contrast {
+                        let size = dips(picker, 12);
+                        let inset = (side - size) / 2;
+                        for y in 0..side {
+                            for x in 0..side {
+                                let inside = |n| (inset..inset + size).contains(&n);
+                                assert_eq!(
+                                    GetPixel(image, x, y) == expected,
+                                    inside(x) && inside(y),
+                                    "yellow swatch at {x},{y}"
+                                );
+                            }
+                        }
+                    }
+                    GetPixel(image, bounds.right / 2, bounds.bottom / 2)
                 });
                 assert_eq!(pixel, expected, "closed picker: {name}");
             }
@@ -425,7 +445,7 @@ mod tests {
                     );
                     let pixel = GetPixel(
                         image,
-                        (row.left + row.right) / 2,
+                        row.left + dips(parent, 14),
                         (row.top + row.bottom) / 2,
                     );
                     assert_eq!(pixel, expected, "dropdown row: {name}");
@@ -505,11 +525,16 @@ mod tests {
                     "tooltip {tip:?}, accessible name {name:?}"
                 );
                 let mut caption = [0u16; 8];
-                assert_eq!(
-                    GetWindowTextW(button, caption.as_mut_ptr(), caption.len() as i32),
-                    1,
-                    "{name}"
-                );
+                let len = GetWindowTextW(button, caption.as_mut_ptr(), caption.len() as i32);
+                if button == ui.sign {
+                    assert_eq!(String::from_utf16_lossy(&caption[..len as usize]), "Sign");
+                    assert_eq!(
+                        SendMessageW(button, WM_GETFONT, 0, 0),
+                        ui.sign_font as isize
+                    );
+                    continue;
+                }
+                assert_eq!(len, 1, "{name}");
                 assert_eq!(
                     SendMessageW(button, WM_GETFONT, 0, 0),
                     ui.icon_font as isize
@@ -531,7 +556,7 @@ mod tests {
                     assert_eq!(caption[0], 0xe711, "{name}: {index}");
                 }
             }
-            assert_eq!(indices.len(), 23);
+            assert_eq!(indices.len(), 22);
             assert_eq!(ui.toolbar.buttons.len(), 24);
             let (tip, name) = labels(&ui.toolbar, ui.color);
             assert_eq!(tip, "Markup color");
@@ -552,7 +577,10 @@ mod tests {
             let dc = GetDC(parent);
             let p = theme::palette();
             if !p.high_contrast {
-                let surface = |button| snapshot(button, dc, |image, _| GetPixel(image, 3, 3));
+                let surface = |button| {
+                    let inset = dips(button, 3);
+                    snapshot(button, dc, |image, _| GetPixel(image, inset, inset))
+                };
                 for toggle in [ui.highlighter, ui.underline, ui.eraser, ui.fit_width] {
                     assert_eq!(surface(toggle), p.chrome);
                     SendMessageW(toggle, BM_SETCHECK, 1, 0);
@@ -561,7 +589,41 @@ mod tests {
                     SendMessageW(toggle, BM_SETCHECK, 0, 0);
                     assert_eq!(surface(toggle), p.chrome);
                 }
-                assert_eq!(surface(ui.color), p.field);
+                assert_eq!(surface(ui.color), p.chrome);
+                assert_eq!(surface(ui.sign), p.accent);
+                snapshot(ui.sign, dc, |image, bounds| {
+                    let has_ink = |start, end| {
+                        (start..end).any(|x| {
+                            (4..bounds.bottom - 4).any(|y| GetPixel(image, x, y) != p.accent)
+                        })
+                    };
+                    assert!(
+                        has_ink(dips(parent, 8), dips(parent, 25)),
+                        "missing pen nib"
+                    );
+                    assert!(
+                        has_ink(dips(parent, 30), bounds.right - dips(parent, 4)),
+                        "missing Sign label"
+                    );
+                });
+                // The toolbar remains visible but cannot start another signing
+                // session when the signature row is already open.
+                EnableWindow(ui.sign, 0);
+                assert_eq!(surface(ui.sign), p.selected);
+                signing.show(false);
+                assert_eq!(surface(ui.sign), p.chrome);
+                signing.show(true);
+                EnableWindow(ui.sign, 1);
+                let bar_pixel = || {
+                    snapshot(ui.highlighter, dc, |image, bounds| {
+                        let inset = (bounds.bottom - dips(parent, icons::SIZE)) / 2;
+                        GetPixel(image, inset + dips(parent, 5), inset + dips(parent, 15))
+                    })
+                };
+                assert_eq!(bar_pixel(), 0x00ffff);
+                SendMessageW(ui.color, CB_SETCURSEL, 1, 0);
+                assert_eq!(bar_pixel(), 0x0000ff);
+                SendMessageW(ui.color, CB_SETCURSEL, 0, 0);
                 assert_eq!(surface(signing.position), p.field);
                 assert_eq!(surface(ui.page), p.field);
                 let mut prior_ink = 0;
@@ -603,7 +665,13 @@ mod tests {
             };
             Controls::layout(parent);
             let wide_canvas = top(ui.canvas);
-            for (width, compact) in [(440, true), (607, true), (608, false), (900, false)] {
+            for (width, compact) in [
+                (424, true),
+                (440, true),
+                (607, true),
+                (608, false),
+                (900, false),
+            ] {
                 SetWindowPos(
                     parent,
                     null_mut(),
@@ -616,7 +684,28 @@ mod tests {
                 Controls::layout(parent);
                 for &button in &ui.toolbar.buttons {
                     let bounds = rect(button);
-                    assert_eq!((bounds.right, bounds.bottom), (side, side));
+                    let width = if button == ui.sign {
+                        dips(parent, SIGN_WIDTH)
+                    } else {
+                        side
+                    };
+                    assert_eq!((bounds.right, bounds.bottom), (width, side));
+                }
+                assert_eq!((rect(ui.color).right, rect(ui.color).bottom), (side, side));
+                let horizontal = |button| {
+                    let mut r = RECT::default();
+                    assert_ne!(GetWindowRect(button, &mut r), 0);
+                    (r.left, r.right)
+                };
+                let (left, right) = horizontal(ui.sign);
+                assert_eq!(right - left, dips(parent, 64));
+                if compact {
+                    assert!(horizontal(ui.find_button).1 <= horizontal(ui.edit_dock).0);
+                    assert!(horizontal(ui.edit_dock).1 < left);
+                } else {
+                    assert!(horizontal(ui.eraser).1 < horizontal(ui.color).0);
+                    assert!(horizontal(ui.color).1 < horizontal(ui.undo).0);
+                    assert!(horizontal(ui.save).1 < left);
                 }
                 assert_eq!(Controls::shown(ui.edit_dock), compact);
                 assert!(Controls::shown(ui.find_button));

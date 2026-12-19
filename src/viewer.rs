@@ -1,6 +1,7 @@
 mod canvas;
 mod dialog;
 mod find;
+mod icons;
 mod save;
 mod share;
 mod shortcuts;
@@ -356,6 +357,7 @@ struct Controls {
     font: HFONT,
     headline: HFONT,
     icon_font: HFONT,
+    sign_font: HFONT,
     toolbar: toolbar::Toolbar,
     font_dpi: u32,
 }
@@ -437,6 +439,7 @@ impl Controls {
             font: null_mut(),
             headline: null_mut(),
             icon_font: null_mut(),
+            sign_font: null_mut(),
             toolbar,
             font_dpi: 0,
         };
@@ -494,11 +497,13 @@ impl Controls {
                 wide(face).as_ptr(),
             )
         };
-        let old = (self.font, self.headline, self.icon_font);
+        let old = [self.font, self.headline, self.icon_font, self.sign_font];
         self.font = make("Yu Gothic UI", 14, 400);
         self.headline = make("Yu Gothic UI", 22, 600);
         self.icon_font = make("Segoe MDL2 Assets", toolbar::ICON_SIZE, 400);
-        self.toolbar.set_font(self.icon_font);
+        self.sign_font = make("Segoe UI", 12, 600);
+        self.toolbar
+            .set_font(self.icon_font, self.sign, self.sign_font);
         if let Some(bar) = &self.find {
             bar.font(self.font);
         }
@@ -524,10 +529,8 @@ impl Controls {
             }
         }
         tabs::item_size(self.tab_bar);
-        unsafe {
-            DeleteObject(old.0 as _);
-            DeleteObject(old.1 as _);
-            DeleteObject(old.2 as _);
+        for font in old {
+            unsafe { DeleteObject(font) };
         }
     }
 
@@ -563,7 +566,8 @@ impl Controls {
         let button_inset = (row_height - button) / 2;
         let gap = step - button;
         let margin = 8;
-        let group_gap = 12;
+        let group_gap = toolbar::SIGN_GAP;
+        let sign_width = toolbar::SIGN_WIDTH;
 
         let prev_x = margin + button + margin;
         let page_x = prev_x + step;
@@ -573,10 +577,9 @@ impl Controls {
         let find_x = zoom_x + 4 * step;
 
         let color_x = 3 * step;
-        let color_width = 64;
-        let undo_x = color_x + color_width + gap;
+        let undo_x = color_x + step;
         let save_x = undo_x + 2 * step;
-        let right_group_width = save_x + button + group_gap + button + margin;
+        let right_group_width = save_x + button + group_gap + sign_width + margin;
         let compact = bounds.right < s(find_x + button + group_gap + right_group_width);
         let dock = control(EDIT_DOCK);
         let editing = Self::dock_editing(dock);
@@ -649,25 +652,14 @@ impl Controls {
         place(
             control(COLOR),
             markup_left + s(color_x),
-            s(tab_height + 3),
-            s(color_width),
-            s(140),
-        );
-        place(
-            control(SIGN),
-            bounds.right - s(margin + button),
             row_y,
             s(button),
-            s(button),
+            s(140),
         );
+        let sign_x = bounds.right - s(margin + sign_width);
+        place(control(SIGN), sign_x, row_y, s(sign_width), s(button));
         if compact {
-            place(
-                dock,
-                bounds.right - s(margin + step + button),
-                row_y,
-                s(button),
-                s(button),
-            );
+            place(dock, sign_x - s(step), row_y, s(button), s(button));
         }
         if restore_focus {
             let target = if compact && unsafe { IsWindowEnabled(dock) != 0 } {
@@ -761,6 +753,7 @@ impl Drop for Controls {
             DeleteObject(self.font as _);
             DeleteObject(self.headline as _);
             DeleteObject(self.icon_font as _);
+            DeleteObject(self.sign_font as _);
         }
     }
 }
@@ -1723,6 +1716,7 @@ impl App {
                 let index = unsafe { SendMessageW(self.ui.color, CB_GETCURSEL, 0, 0) };
                 if let Some(&color) = MarkColor::ALL.get(index as usize) {
                     self.color = color;
+                    unsafe { InvalidateRect(self.ui.highlighter, null(), 0) };
                     self.sync_canvas_tool();
                     self.status();
                 }

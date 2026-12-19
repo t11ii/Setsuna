@@ -224,6 +224,7 @@ public static class SumiSmoke {
                 throw new InvalidOperationException("Did not reach the requested client width.");
             bool dock = GetDlgItem(window, 117) != IntPtr.Zero;
             bool hasRedo = GetDlgItem(window, 118) != IntPtr.Zero;
+            bool namedSign = ReadText(GetDlgItem(window, 107)) == "Sign";
             bool compact = dock && clientWidth < (hasRedo ? 608 : 524);
             if (IsWindowVisible(GetDlgItem(window, 117)) != compact)
                 throw new InvalidOperationException("Unexpected edit button visibility at width " + clientWidth);
@@ -253,6 +254,10 @@ public static class SumiSmoke {
                 Rect field;
                 if (!GetWindowRect(GetDlgItem(window, id), out field)) throw new Win32Exception();
                 MapWindowPoints(IntPtr.Zero, window, ref field, 2);
+                if (namedSign && id == 116 &&
+                    (field.Right - field.Left != (24 * dpi + 48) / 96 ||
+                     field.Bottom - field.Top != (24 * dpi + 48) / 96))
+                    throw new InvalidOperationException("Unexpected markup color target size at width " + clientWidth);
                 occupied.Add(field);
             }
             foreach (int id in icons) {
@@ -260,7 +265,8 @@ public static class SumiSmoke {
                 Rect r;
                 if (!IsWindowVisible(button) || !GetWindowRect(button, out r)) throw new InvalidOperationException("Missing icon " + id);
                 MapWindowPoints(IntPtr.Zero, window, ref r, 2);
-                if (r.Right - r.Left != iconBefore.Right - iconBefore.Left ||
+                int expectedWidth = namedSign && id == 107 ? (64 * dpi + 48) / 96 : iconBefore.Right - iconBefore.Left;
+                if (r.Right - r.Left != expectedWidth ||
                     r.Bottom - r.Top != iconBefore.Bottom - iconBefore.Top ||
                     r.Left < 0 || r.Top < 0 || r.Right > width || r.Bottom > client.Bottom)
                     throw new InvalidOperationException("Clipped or resized icon " + id + " at width " + clientWidth);
